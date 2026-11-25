@@ -39,8 +39,8 @@ class Audit_Log {
 		}
 
 		// Fetch previous entry_hash to link the tamper-evident chain.
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-		$prev_row  = $wpdb->get_row( "SELECT entry_hash FROM {$table} ORDER BY id DESC LIMIT 1", ARRAY_A );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$prev_row  = $wpdb->get_row( $wpdb->prepare( 'SELECT entry_hash FROM %i ORDER BY id DESC LIMIT %d', $table, 1 ), ARRAY_A );
 		$prev_hash = ! empty( $prev_row['entry_hash'] ) ? (string) $prev_row['entry_hash'] : str_repeat( '0', 64 );
 
 		$created_at = current_time( 'mysql', true );
@@ -105,10 +105,11 @@ class Audit_Log {
 		$table = $wpdb->prefix . 'praisonai_mcp_audit_logs';
 		$limit = min( 500, max( 1, absint( $limit ) ) );
 
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$rows = (array) $wpdb->get_results(
 			$wpdb->prepare(
-				"SELECT id, created_at, user_id, client_id, method, tool_name, status, arguments_json, prev_hash, entry_hash FROM {$table} ORDER BY id DESC LIMIT %d",
+				'SELECT id, created_at, user_id, client_id, method, tool_name, status, arguments_json, prev_hash, entry_hash FROM %i ORDER BY id DESC LIMIT %d',
+				$table,
 				$limit
 			),
 			ARRAY_A
@@ -170,27 +171,54 @@ class Audit_Log {
 		$status = sanitize_key( (string) ( $args['status'] ?? '' ) );
 		$tool   = sanitize_text_field( (string) ( $args['tool_name'] ?? '' ) );
 
-		$where  = array( '1=1' );
-		$params = array();
-
+		if ( '' !== $status && '' !== $tool ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			return (array) $wpdb->get_results(
+				$wpdb->prepare(
+					'SELECT * FROM %i WHERE status = %s AND tool_name = %s ORDER BY id DESC LIMIT %d OFFSET %d',
+					$table,
+					$status,
+					$tool,
+					$limit,
+					$offset
+				),
+				ARRAY_A
+			);
+		}
 		if ( '' !== $status ) {
-			$where[]  = 'status = %s';
-			$params[] = $status;
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			return (array) $wpdb->get_results(
+				$wpdb->prepare(
+					'SELECT * FROM %i WHERE status = %s ORDER BY id DESC LIMIT %d OFFSET %d',
+					$table,
+					$status,
+					$limit,
+					$offset
+				),
+				ARRAY_A
+			);
 		}
 		if ( '' !== $tool ) {
-			$where[]  = 'tool_name = %s';
-			$params[] = $tool;
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			return (array) $wpdb->get_results(
+				$wpdb->prepare(
+					'SELECT * FROM %i WHERE tool_name = %s ORDER BY id DESC LIMIT %d OFFSET %d',
+					$table,
+					$tool,
+					$limit,
+					$offset
+				),
+				ARRAY_A
+			);
 		}
 
-		$params[]  = $limit;
-		$params[]  = $offset;
-		$where_sql = implode( ' AND ', $where );
-
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		return (array) $wpdb->get_results(
 			$wpdb->prepare(
-				"SELECT * FROM {$table} WHERE {$where_sql} ORDER BY id DESC LIMIT %d OFFSET %d",
-				$params
+				'SELECT * FROM %i ORDER BY id DESC LIMIT %d OFFSET %d',
+				$table,
+				$limit,
+				$offset
 			),
 			ARRAY_A
 		);
@@ -204,27 +232,34 @@ class Audit_Log {
 	public static function get_stats() {
 		global $wpdb;
 
-		$table = $wpdb->prefix . 'praisonai_mcp_audit_logs';
-		$since = gmdate( 'Y-m-d H:i:s', time() - DAY_IN_SECONDS );
+		$table           = $wpdb->prefix . 'praisonai_mcp_audit_logs';
+		$approvals_table = $wpdb->prefix . 'praisonai_mcp_approvals';
+		$since           = gmdate( 'Y-m-d H:i:s', time() - DAY_IN_SECONDS );
 
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$total_24h = (int) $wpdb->get_var(
 			$wpdb->prepare(
-				"SELECT COUNT(*) FROM {$table} WHERE created_at >= %s",
+				'SELECT COUNT(*) FROM %i WHERE created_at >= %s',
+				$table,
 				$since
 			)
 		);
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$denied_24h = (int) $wpdb->get_var(
 			$wpdb->prepare(
-				"SELECT COUNT(*) FROM {$table} WHERE created_at >= %s AND status IN ('denied', 'blocked', 'rate_limited')",
-				$since
+				'SELECT COUNT(*) FROM %i WHERE created_at >= %s AND status IN (%s, %s, %s)',
+				$table,
+				$since,
+				'denied',
+				'blocked',
+				'rate_limited'
 			)
 		);
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$pending_hitl = (int) $wpdb->get_var(
 			$wpdb->prepare(
-				"SELECT COUNT(*) FROM {$wpdb->prefix}praisonai_mcp_approvals WHERE status = %s AND expires_at >= %s",
+				'SELECT COUNT(*) FROM %i WHERE status = %s AND expires_at >= %s',
+				$approvals_table,
 				'pending',
 				current_time( 'mysql', true )
 			)

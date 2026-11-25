@@ -429,11 +429,13 @@ class OAuth_Server {
 		}
 
 		$table = $wpdb->prefix . 'praisonai_mcp_oauth_clients';
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$row = $wpdb->get_row(
 			$wpdb->prepare(
-				"SELECT * FROM {$table} WHERE client_id = %s LIMIT 1", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-				$client_id
+				'SELECT * FROM %i WHERE client_id = %s LIMIT %d',
+				$table,
+				$client_id,
+				1
 			),
 			ARRAY_A
 		);
@@ -768,11 +770,14 @@ class OAuth_Server {
 		}
 
 		$table = $wpdb->prefix . 'praisonai_mcp_tokens';
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$row = $wpdb->get_row(
 			$wpdb->prepare(
-				"SELECT * FROM {$table} WHERE token_hash = %s AND token_type = 'auth_code' LIMIT 1", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-				Security::hash_token( $code )
+				'SELECT * FROM %i WHERE token_hash = %s AND token_type = %s LIMIT %d',
+				$table,
+				Security::hash_token( $code ),
+				'auth_code',
+				1
 			),
 			ARRAY_A
 		);
@@ -840,11 +845,14 @@ class OAuth_Server {
 		}
 
 		$table = $wpdb->prefix . 'praisonai_mcp_tokens';
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$row = $wpdb->get_row(
 			$wpdb->prepare(
-				"SELECT * FROM {$table} WHERE token_hash = %s AND token_type = 'refresh' LIMIT 1", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-				Security::hash_token( $refresh_token )
+				'SELECT * FROM %i WHERE token_hash = %s AND token_type = %s LIMIT %d',
+				$table,
+				Security::hash_token( $refresh_token ),
+				'refresh',
+				1
 			),
 			ARRAY_A
 		);
@@ -859,10 +867,11 @@ class OAuth_Server {
 		// OAuth 2.1 Section 4.3.1: Replay detection — if an already-revoked refresh token is replayed,
 		// revoke the entire token family for this (user_id, client_id) pair immediately!
 		if ( ! empty( $row['revoked_at'] ) ) {
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 			$wpdb->query(
 				$wpdb->prepare(
-					"UPDATE {$table} SET revoked_at = %s WHERE user_id = %d AND client_id = %s AND revoked_at IS NULL",
+					'UPDATE %i SET revoked_at = %s WHERE user_id = %d AND client_id = %s AND revoked_at IS NULL',
+					$table,
 					current_time( 'mysql', true ),
 					(int) $row['user_id'],
 					$row['client_id']
@@ -1130,11 +1139,15 @@ class OAuth_Server {
 		$settings = Security::get_settings();
 		$table    = $wpdb->prefix . 'praisonai_mcp_tokens';
 
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$row = $wpdb->get_row(
 			$wpdb->prepare(
-				"SELECT * FROM {$table} WHERE token_hash = %s AND token_type IN ('access', 'pat') LIMIT 1", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-				Security::hash_token( $token )
+				'SELECT * FROM %i WHERE token_hash = %s AND token_type IN (%s, %s) LIMIT %d',
+				$table,
+				Security::hash_token( $token ),
+				'access',
+				'pat',
+				1
 			),
 			ARRAY_A
 		);
@@ -1233,10 +1246,11 @@ class OAuth_Server {
 			return;
 		}
 		$table = $wpdb->prefix . 'praisonai_mcp_tokens';
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$wpdb->query(
 			$wpdb->prepare(
-				"UPDATE {$table} SET revoked_at = %s WHERE user_id = %d AND revoked_at IS NULL", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+				'UPDATE %i SET revoked_at = %s WHERE user_id = %d AND revoked_at IS NULL',
+				$table,
 				current_time( 'mysql', true ),
 				$user_id
 			)
@@ -1252,12 +1266,13 @@ class OAuth_Server {
 		global $wpdb;
 		$clients = $wpdb->prefix . 'praisonai_mcp_oauth_clients';
 		$tokens  = $wpdb->prefix . 'praisonai_mcp_tokens';
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$wpdb->update( $clients, array( 'is_active' => 0 ), array( 'client_id' => $client_id ), array( '%d' ), array( '%s' ) );
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$wpdb->query(
 			$wpdb->prepare(
-				"UPDATE {$tokens} SET revoked_at = %s WHERE client_id = %s AND revoked_at IS NULL", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+				'UPDATE %i SET revoked_at = %s WHERE client_id = %s AND revoked_at IS NULL',
+				$tokens,
 				current_time( 'mysql', true ),
 				$client_id
 			)

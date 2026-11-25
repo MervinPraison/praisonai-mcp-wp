@@ -267,8 +267,8 @@ class Tools_Builders_Forms implements Tool_Provider {
 		if ( defined( 'FLUENTFORM' ) ) {
 			global $wpdb;
 			$table = $wpdb->prefix . 'fluentform_forms';
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-			$rows = $wpdb->get_results( $wpdb->prepare( "SELECT id, title FROM {$table} ORDER BY id DESC LIMIT %d", 50 ), ARRAY_A );
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			$rows = $wpdb->get_results( $wpdb->prepare( 'SELECT id, title FROM %i ORDER BY id DESC LIMIT %d', $table, 50 ), ARRAY_A );
 			foreach ( (array) $rows as $row ) {
 				$forms[] = array( 'provider' => 'fluent_forms', 'id' => (int) $row['id'], 'title' => (string) $row['title'] );
 			}
@@ -304,10 +304,11 @@ class Tools_Builders_Forms implements Tool_Provider {
 		} elseif ( 'fluent_forms' === $provider && defined( 'FLUENTFORM' ) ) {
 			global $wpdb;
 			$table = $wpdb->prefix . 'fluentform_submissions';
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 			$rows = $wpdb->get_results(
 				$wpdb->prepare(
-					"SELECT id, response, created_at FROM {$table} WHERE form_id = %d ORDER BY id DESC LIMIT %d",
+					'SELECT id, response, created_at FROM %i WHERE form_id = %d ORDER BY id DESC LIMIT %d',
+					$table,
 					$form_id,
 					$limit
 				),

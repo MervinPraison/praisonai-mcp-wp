@@ -207,7 +207,7 @@ class Tools_Core_Content implements Tool_Provider {
 					'required'   => array( 'post_id' ),
 					'properties' => array(
 						'post_id'  => array( 'type' => 'integer' ),
-						'meta_key' => array( 'type' => 'string' ),
+						'meta_key' => array( 'type' => 'string' ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- JSON Schema property name, not a WP_Query argument.
 					),
 				),
 				'callback'    => array( $this, 'tool_get_post_meta' ),
@@ -224,8 +224,8 @@ class Tools_Core_Content implements Tool_Provider {
 					'required'   => array( 'post_id', 'meta_key', 'meta_value' ),
 					'properties' => array(
 						'post_id'    => array( 'type' => 'integer' ),
-						'meta_key'   => array( 'type' => 'string' ),
-						'meta_value' => array( 'type' => 'string' ),
+						'meta_key'   => array( 'type' => 'string' ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- JSON Schema property name, not a WP_Query argument.
+						'meta_value' => array( 'type' => 'string' ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- JSON Schema property name, not a WP_Query argument.
 					),
 				),
 				'callback'    => array( $this, 'tool_update_post_meta' ),
@@ -690,8 +690,8 @@ class Tools_Core_Content implements Tool_Provider {
 			$key = sanitize_text_field( (string) $args['meta_key'] );
 			return array(
 				'post_id'    => $post_id,
-				'meta_key'   => $key,
-				'meta_value' => get_post_meta( $post_id, $key, true ),
+				'meta_key'   => $key, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- JSON response field name.
+				'meta_value' => get_post_meta( $post_id, $key, true ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- JSON response field name.
 			);
 		}
 		return array(
@@ -722,7 +722,7 @@ class Tools_Core_Content implements Tool_Provider {
 		return array(
 			'updated'      => true,
 			'post_id'      => $post_id,
-			'meta_key'     => $meta_key,
+			'meta_key'     => $meta_key, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- JSON response field name.
 			'_snapshot_id' => $snapshot_id,
 		);
 	}

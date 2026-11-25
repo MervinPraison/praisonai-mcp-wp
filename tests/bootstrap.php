@@ -141,11 +141,14 @@ class PMCP_Test_WPDB {
 		}
 		$idx = 0;
 		return preg_replace_callback(
-			'/%[sd]/',
+			'/%[sdi]/',
 			static function ( $m ) use ( $args, &$idx ) {
 				$val = $args[ $idx++ ] ?? '';
 				if ( '%d' === $m[0] ) {
 					return (string) (int) $val;
+				}
+				if ( '%i' === $m[0] ) {
+					return preg_replace( '/[^a-zA-Z0-9_]/', '', (string) $val );
 				}
 				return "'" . addslashes( (string) $val ) . "'";
 			},

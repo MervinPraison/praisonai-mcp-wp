@@ -376,38 +376,44 @@ class Installer {
 		$now      = current_time( 'mysql', true );
 
 		$tokens_table = $wpdb->prefix . 'praisonai_mcp_tokens';
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$wpdb->query(
 			$wpdb->prepare(
-				"DELETE FROM {$tokens_table} WHERE expires_at < %s",
+				'DELETE FROM %i WHERE expires_at < %s',
+				$tokens_table,
 				gmdate( 'Y-m-d H:i:s', strtotime( $now ) - DAY_IN_SECONDS )
 			)
 		);
 
 		$snapshots_table = $wpdb->prefix . 'praisonai_mcp_snapshots';
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$wpdb->query(
 			$wpdb->prepare(
-				"DELETE FROM {$snapshots_table} WHERE expires_at < %s",
+				'DELETE FROM %i WHERE expires_at < %s',
+				$snapshots_table,
 				$now
 			)
 		);
 
 		$approvals_table = $wpdb->prefix . 'praisonai_mcp_approvals';
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$wpdb->query(
 			$wpdb->prepare(
-				"UPDATE {$approvals_table} SET status = 'expired' WHERE status = 'pending' AND expires_at < %s",
+				'UPDATE %i SET status = %s WHERE status = %s AND expires_at < %s',
+				$approvals_table,
+				'expired',
+				'pending',
 				$now
 			)
 		);
 
 		$days       = max( 1, absint( $settings['audit_retention_days'] ?? 30 ) );
 		$logs_table = $wpdb->prefix . 'praisonai_mcp_audit_logs';
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$wpdb->query(
 			$wpdb->prepare(
-				"DELETE FROM {$logs_table} WHERE created_at < %s",
+				'DELETE FROM %i WHERE created_at < %s',
+				$logs_table,
 				gmdate( 'Y-m-d H:i:s', strtotime( $now ) - ( $days * DAY_IN_SECONDS ) )
 			)
 		);

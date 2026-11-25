@@ -150,10 +150,26 @@ class Admin {
 		$clients_table = $wpdb->prefix . 'praisonai_mcp_oauth_clients';
 		$tokens_table  = $wpdb->prefix . 'praisonai_mcp_tokens';
 
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-		$oauth_clients = (array) $wpdb->get_results( "SELECT id, client_id, client_name, client_type, registration_type, is_active, created_at FROM {$clients_table} ORDER BY id DESC LIMIT 100", ARRAY_A );
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-		$active_tokens = (array) $wpdb->get_results( "SELECT id, token_type, token_prefix, label, client_id, user_id, scopes, expires_at, revoked_at, last_used_at, created_at FROM {$tokens_table} WHERE token_type IN ('access','pat') ORDER BY id DESC LIMIT 100", ARRAY_A );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$oauth_clients = (array) $wpdb->get_results(
+			$wpdb->prepare(
+				'SELECT id, client_id, client_name, client_type, registration_type, is_active, created_at FROM %i ORDER BY id DESC LIMIT %d',
+				$clients_table,
+				100
+			),
+			ARRAY_A
+		);
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$active_tokens = (array) $wpdb->get_results(
+			$wpdb->prepare(
+				'SELECT id, token_type, token_prefix, label, client_id, user_id, scopes, expires_at, revoked_at, last_used_at, created_at FROM %i WHERE token_type IN (%s, %s) ORDER BY id DESC LIMIT %d',
+				$tokens_table,
+				'access',
+				'pat',
+				100
+			),
+			ARRAY_A
+		);
 
 		$mcp_endpoint = rest_url( PRAISONAI_MCP_REST_NAMESPACE . '/mcp' );
 		$wp_roles     = wp_roles()->roles;
@@ -198,7 +214,7 @@ class Admin {
 		header( 'X-Frame-Options: DENY' );
 		header( "Content-Security-Policy: frame-ancestors 'none'" );
 
-		// phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		// phpcs:disable WordPress.Security.NonceVerification.Recommended -- OAuth 2.1 GET authorization request parameters from external clients; POST consent submission verifies check_admin_referer().
 		$params = array(
 			'client_id'             => sanitize_text_field( wp_unslash( $_GET['client_id'] ?? '' ) ),
 			'redirect_uri'          => esc_url_raw( wp_unslash( $_GET['redirect_uri'] ?? '' ) ),
@@ -209,6 +225,7 @@ class Admin {
 			'code_challenge_method' => sanitize_text_field( wp_unslash( $_GET['code_challenge_method'] ?? '' ) ),
 			'resource'              => esc_url_raw( wp_unslash( $_GET['resource'] ?? rest_url( PRAISONAI_MCP_REST_NAMESPACE . '/mcp' ) ) ),
 		);
+		// phpcs:enable WordPress.Security.NonceVerification.Recommended
 
 		$client = OAuth_Server::validate_authorize_params( $params );
 		if ( is_wp_error( $client ) ) {

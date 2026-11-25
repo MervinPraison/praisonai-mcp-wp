@@ -8,7 +8,7 @@ Stable tag: 1.0.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-100% Free & Open-Source Enterprise Model Context Protocol (MCP) Server for WordPress with OAuth 2.1, DLP Masking, HITL Approvals & Hash-Chained Audits.
+100% free open-source MCP server for WordPress with OAuth 2.1, DLP masking, HITL approvals, 72h undo, and hash-chained audit logs.
 
 == Description ==
 

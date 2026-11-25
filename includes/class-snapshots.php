@@ -109,10 +109,11 @@ class Snapshots {
 		global $wpdb;
 		$table = $wpdb->prefix . 'praisonai_mcp_snapshots';
 		$limit = min( 200, max( 1, (int) $limit ) );
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		return (array) $wpdb->get_results(
 			$wpdb->prepare(
-				"SELECT id, snapshot_uuid, user_id, tool_name, entity_type, entity_id, restored_at, restored_by, expires_at, created_at FROM {$table} WHERE expires_at >= %s ORDER BY id DESC LIMIT %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+				'SELECT id, snapshot_uuid, user_id, tool_name, entity_type, entity_id, restored_at, restored_by, expires_at, created_at FROM %i WHERE expires_at >= %s ORDER BY id DESC LIMIT %d',
+				$table,
 				current_time( 'mysql', true ),
 				$limit
 			),
@@ -132,20 +133,24 @@ class Snapshots {
 
 		$table = $wpdb->prefix . 'praisonai_mcp_snapshots';
 		if ( is_numeric( $identifier ) ) {
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 			$row = $wpdb->get_row(
 				$wpdb->prepare(
-					"SELECT * FROM {$table} WHERE id = %d LIMIT 1", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-					absint( $identifier )
+					'SELECT * FROM %i WHERE id = %d LIMIT %d',
+					$table,
+					absint( $identifier ),
+					1
 				),
 				ARRAY_A
 			);
 		} else {
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 			$row = $wpdb->get_row(
 				$wpdb->prepare(
-					"SELECT * FROM {$table} WHERE snapshot_uuid = %s LIMIT 1", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-					sanitize_text_field( (string) $identifier )
+					'SELECT * FROM %i WHERE snapshot_uuid = %s LIMIT %d',
+					$table,
+					sanitize_text_field( (string) $identifier ),
+					1
 				),
 				ARRAY_A
 			);

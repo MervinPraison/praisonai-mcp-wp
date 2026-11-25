@@ -93,11 +93,13 @@ class Approvals {
 	public static function get_by_uuid( $uuid ) {
 		global $wpdb;
 		$table = $wpdb->prefix . 'praisonai_mcp_approvals';
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$row = $wpdb->get_row(
 			$wpdb->prepare(
-				"SELECT * FROM {$table} WHERE approval_uuid = %s LIMIT 1", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-				sanitize_text_field( $uuid )
+				'SELECT * FROM %i WHERE approval_uuid = %s LIMIT %d',
+				$table,
+				sanitize_text_field( $uuid ),
+				1
 			),
 			ARRAY_A
 		);
@@ -123,10 +125,11 @@ class Approvals {
 		$limit = min( 200, max( 1, (int) $limit ) );
 
 		if ( '' !== $status ) {
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 			return (array) $wpdb->get_results(
 				$wpdb->prepare(
-					"SELECT * FROM {$table} WHERE status = %s ORDER BY id DESC LIMIT %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+					'SELECT * FROM %i WHERE status = %s ORDER BY id DESC LIMIT %d',
+					$table,
 					sanitize_key( $status ),
 					$limit
 				),
@@ -134,10 +137,11 @@ class Approvals {
 			);
 		}
 
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		return (array) $wpdb->get_results(
 			$wpdb->prepare(
-				"SELECT * FROM {$table} ORDER BY id DESC LIMIT %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+				'SELECT * FROM %i ORDER BY id DESC LIMIT %d',
+				$table,
 				$limit
 			),
 			ARRAY_A
