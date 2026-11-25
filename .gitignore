@@ -1,0 +1,7 @@
+.DS_Store
+dist/
+*.zip
+vendor/
+node_modules/
+*.log
+.env

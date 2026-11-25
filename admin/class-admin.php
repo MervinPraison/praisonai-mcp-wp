@@ -1,0 +1,505 @@
+<?php
+/**
+ * WordPress Admin Dashboard, 10-Client Onboarding Hub, OAuth 2.1 Consent Screen, AJAX Handlers & CSV Export.
+ *
+ * @package PraisonAI_MCP
+ */
+
+namespace PraisonAI_MCP\Admin;
+
+use PraisonAI_MCP\Approvals;
+use PraisonAI_MCP\Audit_Log;
+use PraisonAI_MCP\Installer;
+use PraisonAI_MCP\OAuth_Server;
+use PraisonAI_MCP\Plugin;
+use PraisonAI_MCP\RBAC;
+use PraisonAI_MCP\Security;
+use PraisonAI_MCP\Snapshots;
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+/**
+ * Manages wp-admin menu pages, assets, settings persistence, approvals, tokens, diagnostics, and exports.
+ */
+class Admin {
+
+	/**
+	 * Wire WordPress admin hooks.
+	 */
+	public function init() {
+		add_action( 'admin_menu', array( $this, 'register_menus' ) );
+		add_action( 'admin_enqueue_scripts', array( $this, 'enqueue_assets' ) );
+		add_action( 'admin_post_praisonai_mcp_save_settings', array( $this, 'handle_save_settings' ) );
+		add_action( 'admin_post_praisonai_mcp_save_rbac', array( $this, 'handle_save_rbac' ) );
+		add_action( 'admin_post_praisonai_mcp_export_audit', array( $this, 'handle_export_audit' ) );
+
+		// Secure AJAX endpoints (all enforce nonce + manage_options).
+		add_action( 'wp_ajax_praisonai_mcp_create_pat', array( $this, 'ajax_create_pat' ) );
+		add_action( 'wp_ajax_praisonai_mcp_revoke_token', array( $this, 'ajax_revoke_token' ) );
+		add_action( 'wp_ajax_praisonai_mcp_revoke_client', array( $this, 'ajax_revoke_client' ) );
+		add_action( 'wp_ajax_praisonai_mcp_review_approval', array( $this, 'ajax_review_approval' ) );
+		add_action( 'wp_ajax_praisonai_mcp_restore_snapshot', array( $this, 'ajax_restore_snapshot' ) );
+		add_action( 'wp_ajax_praisonai_mcp_verify_audit_chain', array( $this, 'ajax_verify_audit_chain' ) );
+	}
+
+	/**
+	 * Register WP Admin menu and hidden OAuth 2.1 consent page.
+	 */
+	public function register_menus() {
+		add_menu_page(
+			__( 'PraisonAI MCP Server', 'praisonai-mcp' ),
+			__( 'PraisonAI MCP', 'praisonai-mcp' ),
+			'manage_options',
+			'praisonai-mcp',
+			array( $this, 'render_dashboard' ),
+			'dashicons-rest-api',
+			65
+		);
+
+		add_submenu_page(
+			null,
+			__( 'Authorize AI Agent — PraisonAI MCP', 'praisonai-mcp' ),
+			__( 'Authorize AI Agent', 'praisonai-mcp' ),
+			'read',
+			'praisonai-mcp-oauth-consent',
+			array( $this, 'render_oauth_consent' )
+		);
+	}
+
+	/**
+	 * Enqueue admin CSS & vanilla JS strictly on PraisonAI MCP pages.
+	 *
+	 * @param string $hook Current admin page hook.
+	 */
+	public function enqueue_assets( $hook ) {
+		if ( false === strpos( (string) $hook, 'praisonai-mcp' ) ) {
+			return;
+		}
+
+		wp_enqueue_style(
+			'praisonai-mcp-admin',
+			PRAISONAI_MCP_URL . 'assets/css/admin.css',
+			array(),
+			PRAISONAI_MCP_VERSION
+		);
+
+		wp_enqueue_script(
+			'praisonai-mcp-admin',
+			PRAISONAI_MCP_URL . 'assets/js/admin.js',
+			array(),
+			PRAISONAI_MCP_VERSION,
+			true
+		);
+
+		$tools_for_js = array();
+		foreach ( Plugin::instance()->mcp_server()->get_all_tools() as $tool ) {
+			$tools_for_js[] = array(
+				'name'   => $tool['name'],
+				'module' => $tool['module'] ?? 'core',
+			);
+		}
+
+		wp_localize_script(
+			'praisonai-mcp-admin',
+			'praisonaiMcpAdmin',
+			array(
+				'ajaxUrl'        => admin_url( 'admin-ajax.php' ),
+				'mcpUrl'         => rest_url( PRAISONAI_MCP_REST_NAMESPACE . '/mcp' ),
+				'diagnosticsUrl' => rest_url( PRAISONAI_MCP_REST_NAMESPACE . '/diagnostics' ),
+				'oauthPrmUrl'    => home_url( '/.well-known/oauth-protected-resource' ),
+				'oauthAsmUrl'    => home_url( '/.well-known/oauth-authorization-server' ),
+				'siteName'       => sanitize_title( get_bloginfo( 'name' ) ?: 'wordpress' ),
+				'siteTitle'      => get_bloginfo( 'name' ) ?: 'WordPress',
+				'currentUser'    => wp_get_current_user()->user_login ?: 'admin',
+				'ajaxNonce'      => wp_create_nonce( 'praisonai_mcp_admin_ajax' ),
+				'restNonce'      => wp_create_nonce( 'wp_rest' ),
+				'tools'          => $tools_for_js,
+				'i18n'           => array(
+					'copied'         => __( 'Copied!', 'praisonai-mcp' ),
+					'copyFailed'     => __( 'Copy failed. Select the snippet manually.', 'praisonai-mcp' ),
+					'confirmRevoke'  => __( 'Revoke this credential? Connected AI agents using it will be disconnected immediately.', 'praisonai-mcp' ),
+					'confirmRestore' => __( 'Restore this 72-hour rollback snapshot? The current post or option state will be reverted.', 'praisonai-mcp' ),
+					'confirmApprove' => __( 'Approve and execute this high-risk MCP tool action now?', 'praisonai-mcp' ),
+					'confirmReject'  => __( 'Reject this pending MCP approval request?', 'praisonai-mcp' ),
+				),
+			)
+		);
+	}
+
+	/**
+	 * Render main PraisonAI MCP Dashboard.
+	 */
+	public function render_dashboard() {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( esc_html__( 'You do not have permission to access PraisonAI MCP settings.', 'praisonai-mcp' ), 403 );
+		}
+
+		global $wpdb;
+
+		$settings   = Security::get_settings();
+		$rbac       = RBAC::get_policy();
+		$tools      = Plugin::instance()->mcp_server()->get_all_tools();
+		$stats      = Audit_Log::get_stats();
+		$posture    = Security::get_security_posture();
+		$approvals  = Approvals::list_requests( '', 50 );
+		$snapshots  = Snapshots::list_snapshots( 50 );
+		$audit_logs = Audit_Log::query( array( 'limit' => 75 ) );
+
+		$clients_table = $wpdb->prefix . 'praisonai_mcp_oauth_clients';
+		$tokens_table  = $wpdb->prefix . 'praisonai_mcp_tokens';
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		$oauth_clients = (array) $wpdb->get_results( "SELECT id, client_id, client_name, client_type, registration_type, is_active, created_at FROM {$clients_table} ORDER BY id DESC LIMIT 100", ARRAY_A );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+		$active_tokens = (array) $wpdb->get_results( "SELECT id, token_type, token_prefix, label, client_id, user_id, scopes, expires_at, revoked_at, last_used_at, created_at FROM {$tokens_table} WHERE token_type IN ('access','pat') ORDER BY id DESC LIMIT 100", ARRAY_A );
+
+		$mcp_endpoint = rest_url( PRAISONAI_MCP_REST_NAMESPACE . '/mcp' );
+		$wp_roles     = wp_roles()->roles;
+
+		$modules = array();
+		foreach ( $tools as $t ) {
+			$m             = (string) ( $t['module'] ?? 'core' );
+			$modules[ $m ] = ( $modules[ $m ] ?? 0 ) + 1;
+		}
+		ksort( $modules );
+
+		$integrations = array(
+			'WordPress 6.9 Abilities API' => function_exists( 'wp_register_ability' ),
+			'Praison AI SEO (aiseo)'      => defined( 'AISEO_VERSION' ),
+			'Praison SEO WordPress'       => defined( 'SEO_PATH' ) || class_exists( 'seo_metabox_class' ),
+			'WooCommerce'                 => class_exists( 'WooCommerce' ),
+			'Elementor'                   => defined( 'ELEMENTOR_VERSION' ),
+			'ACF'                         => function_exists( 'get_field' ),
+			'Yoast SEO'                   => defined( 'WPSEO_VERSION' ),
+			'Rank Math'                   => defined( 'RANK_MATH_VERSION' ),
+			'WPGraphQL'                   => class_exists( 'WPGraphQL' ),
+		);
+
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		$active_tab = sanitize_key( wp_unslash( $_GET['tab'] ?? 'overview' ) );
+		$valid_tabs = array( 'overview', 'tools', 'agents', 'security', 'approvals', 'snapshots', 'audit', 'playground' );
+		if ( ! in_array( $active_tab, $valid_tabs, true ) ) {
+			$active_tab = 'overview';
+		}
+
+		include PRAISONAI_MCP_DIR . 'admin/views/dashboard.php';
+	}
+
+	/**
+	 * Render secure OAuth 2.1 User Consent screen.
+	 */
+	public function render_oauth_consent() {
+		if ( ! is_user_logged_in() ) {
+			wp_die( esc_html__( 'Please sign in first.', 'praisonai-mcp' ), 401 );
+		}
+
+		header( 'X-Frame-Options: DENY' );
+		header( "Content-Security-Policy: frame-ancestors 'none'" );
+
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		$params = array(
+			'client_id'             => sanitize_text_field( wp_unslash( $_GET['client_id'] ?? '' ) ),
+			'redirect_uri'          => esc_url_raw( wp_unslash( $_GET['redirect_uri'] ?? '' ) ),
+			'response_type'         => sanitize_text_field( wp_unslash( $_GET['response_type'] ?? 'code' ) ),
+			'scope'                 => sanitize_text_field( wp_unslash( $_GET['scope'] ?? 'mcp:read mcp:write' ) ),
+			'state'                 => sanitize_text_field( wp_unslash( $_GET['state'] ?? '' ) ),
+			'code_challenge'        => sanitize_text_field( wp_unslash( $_GET['code_challenge'] ?? '' ) ),
+			'code_challenge_method' => sanitize_text_field( wp_unslash( $_GET['code_challenge_method'] ?? '' ) ),
+			'resource'              => esc_url_raw( wp_unslash( $_GET['resource'] ?? rest_url( PRAISONAI_MCP_REST_NAMESPACE . '/mcp' ) ) ),
+		);
+
+		$client = OAuth_Server::validate_authorize_params( $params );
+		if ( is_wp_error( $client ) ) {
+			wp_die( esc_html( $client->get_error_message() ), 400 );
+		}
+
+		$user   = wp_get_current_user();
+		$scopes = array_filter( explode( ' ', OAuth_Server::sanitize_scopes( $params['scope'] ) ) );
+		?>
+		<div class="wrap pmcp-consent-wrap">
+			<div class="pmcp-card pmcp-consent-card">
+				<h1><?php esc_html_e( 'Authorize AI Agent Access', 'praisonai-mcp' ); ?></h1>
+				<p>
+					<?php
+					printf(
+						/* translators: 1: OAuth client name, 2: WordPress username */
+						esc_html__( '%1$s is requesting permission to connect to your WordPress MCP Server as %2$s.', 'praisonai-mcp' ),
+						'<strong>' . esc_html( $client['client_name'] ) . '</strong>',
+						'<strong>' . esc_html( $user->user_login ) . '</strong>'
+					);
+					?>
+				</p>
+				<p class="description">
+					<?php esc_html_e( 'Access is strictly bounded by your WordPress role, RBAC tool policy, DLP masking, and Human-in-the-Loop approvals.', 'praisonai-mcp' ); ?>
+				</p>
+
+				<h2><?php esc_html_e( 'Requested Scopes', 'praisonai-mcp' ); ?></h2>
+				<ul class="pmcp-scope-list">
+					<?php foreach ( $scopes as $scope ) : ?>
+						<li><code><?php echo esc_html( $scope ); ?></code></li>
+					<?php endforeach; ?>
+				</ul>
+
+				<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
+					<input type="hidden" name="action" value="praisonai_mcp_oauth_consent" />
+					<?php wp_nonce_field( 'praisonai_mcp_oauth_consent_action', 'praisonai_mcp_oauth_nonce' ); ?>
+					<input type="hidden" name="client_id" value="<?php echo esc_attr( $params['client_id'] ); ?>" />
+					<input type="hidden" name="redirect_uri" value="<?php echo esc_attr( $params['redirect_uri'] ); ?>" />
+					<input type="hidden" name="scope" value="<?php echo esc_attr( implode( ' ', $scopes ) ); ?>" />
+					<input type="hidden" name="state" value="<?php echo esc_attr( $params['state'] ); ?>" />
+					<input type="hidden" name="code_challenge" value="<?php echo esc_attr( $params['code_challenge'] ); ?>" />
+					<input type="hidden" name="code_challenge_method" value="<?php echo esc_attr( $params['code_challenge_method'] ); ?>" />
+					<input type="hidden" name="resource" value="<?php echo esc_attr( $params['resource'] ); ?>" />
+
+					<div class="pmcp-actions-row">
+						<button type="submit" name="decision" value="deny" class="button button-secondary"><?php esc_html_e( 'Deny', 'praisonai-mcp' ); ?></button>
+						<button type="submit" name="decision" value="approve" class="button button-primary"><?php esc_html_e( 'Approve & Connect', 'praisonai-mcp' ); ?></button>
+					</div>
+				</form>
+			</div>
+		</div>
+		<?php
+	}
+
+	/**
+	 * Handle saving Security & Governance settings.
+	 */
+	public function handle_save_settings() {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( esc_html__( 'Forbidden.', 'praisonai-mcp' ), 403 );
+		}
+		check_admin_referer( 'praisonai_mcp_save_settings_action', 'praisonai_mcp_settings_nonce' );
+
+		$defaults = Installer::get_default_settings();
+		$bools    = array(
+			'enabled',
+			'read_only_mode',
+			'drafts_only_mode',
+			'oauth_enabled',
+			'oauth_allow_dcr',
+			'oauth_allow_cimd',
+			'allow_pat',
+			'allow_app_passwords',
+			'dlp_enabled',
+			'dlp_mask_emails',
+			'dlp_mask_phones',
+			'dlp_mask_cards',
+			'dlp_mask_ssn',
+			'dlp_mask_secrets',
+			'prompt_guard_wrap_untrusted',
+			'hitl_enabled',
+			'hitl_notify_email',
+			'snapshots_enabled',
+			'audit_log_enabled',
+			'governed_rest_enabled',
+			'abilities_bridge_enabled',
+			'auto_flush_cache',
+			'delete_data_on_uninstall',
+		);
+
+		$new = $defaults;
+		foreach ( $bools as $key ) {
+			$new[ $key ] = ! empty( $_POST[ $key ] );
+		}
+
+		$new['rate_limit_rpm']              = max( 1, min( 10000, absint( $_POST['rate_limit_rpm'] ?? 60 ) ) );
+		$new['brute_force_max_attempts']    = max( 3, min( 100, absint( $_POST['brute_force_max_attempts'] ?? 10 ) ) );
+		$new['brute_force_lockout_minutes'] = max( 1, min( 1440, absint( $_POST['brute_force_lockout_minutes'] ?? 15 ) ) );
+		$new['max_request_bytes']           = max( 16384, min( 5242880, absint( $_POST['max_request_bytes'] ?? 524288 ) ) );
+		$new['access_token_ttl']            = max( 300, min( 86400, absint( $_POST['access_token_ttl'] ?? 3600 ) ) );
+		$new['hitl_expiry_hours']           = max( 1, min( 168, absint( $_POST['hitl_expiry_hours'] ?? 24 ) ) );
+		$new['snapshot_retention_hours']    = max( 1, min( 720, absint( $_POST['snapshot_retention_hours'] ?? 72 ) ) );
+		$new['audit_retention_days']        = max( 1, min( 365, absint( $_POST['audit_retention_days'] ?? 30 ) ) );
+
+		$guard_mode               = sanitize_key( wp_unslash( $_POST['prompt_guard_mode'] ?? 'block' ) );
+		$new['prompt_guard_mode'] = in_array( $guard_mode, array( 'block', 'warn', 'off' ), true ) ? $guard_mode : 'block';
+
+		$new['ip_allowlist']             = sanitize_textarea_field( wp_unslash( $_POST['ip_allowlist'] ?? '' ) );
+		$new['ip_denylist']              = sanitize_textarea_field( wp_unslash( $_POST['ip_denylist'] ?? '' ) );
+		$new['cors_allowed_origins']     = sanitize_textarea_field( wp_unslash( $_POST['cors_allowed_origins'] ?? '' ) );
+		$new['brand_guidelines']         = sanitize_textarea_field( wp_unslash( $_POST['brand_guidelines'] ?? '' ) );
+		$new['governed_rest_namespaces'] = sanitize_text_field( wp_unslash( $_POST['governed_rest_namespaces'] ?? 'wp/v2' ) );
+
+		$allowed_methods              = array( 'GET', 'POST', 'PUT', 'PATCH', 'DELETE' );
+		$posted_methods               = isset( $_POST['governed_rest_methods'] ) && is_array( $_POST['governed_rest_methods'] )
+			? array_map( 'strtoupper', array_map( 'sanitize_text_field', wp_unslash( $_POST['governed_rest_methods'] ) ) )
+			: array( 'GET' );
+		$new['governed_rest_methods'] = array_values( array_intersect( $allowed_methods, $posted_methods ) ) ?: array( 'GET' );
+
+		update_option( 'praisonai_mcp_settings', $new, false );
+
+		wp_safe_redirect( add_query_arg( array( 'page' => 'praisonai-mcp', 'tab' => 'security', 'saved' => '1' ), admin_url( 'admin.php' ) ) );
+		exit;
+	}
+
+	/**
+	 * Handle saving RBAC & Per-Tool Policy matrix.
+	 */
+	public function handle_save_rbac() {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( esc_html__( 'Forbidden.', 'praisonai-mcp' ), 403 );
+		}
+		check_admin_referer( 'praisonai_mcp_save_rbac_action', 'praisonai_mcp_rbac_nonce' );
+
+		$existing      = RBAC::get_policy();
+		$all_tools     = array_keys( Plugin::instance()->mcp_server()->get_all_tools() );
+		$enabled_tools = isset( $_POST['enabled_tools'] ) && is_array( $_POST['enabled_tools'] )
+			? array_map( 'sanitize_text_field', wp_unslash( $_POST['enabled_tools'] ) )
+			: array();
+		$hitl_tools    = isset( $_POST['hitl_tools'] ) && is_array( $_POST['hitl_tools'] )
+			? array_map( 'sanitize_text_field', wp_unslash( $_POST['hitl_tools'] ) )
+			: array();
+
+		$existing['disabled_tools'] = array_values( array_diff( $all_tools, $enabled_tools ) );
+		$existing['hitl_tools']     = array_values( array_intersect( $all_tools, $hitl_tools ) );
+
+		if ( isset( $_POST['role_modes'] ) && is_array( $_POST['role_modes'] ) ) {
+			$posted_modes = array_map( 'sanitize_key', wp_unslash( $_POST['role_modes'] ) );
+			foreach ( $posted_modes as $role => $mode ) {
+				if ( ! in_array( $mode, array( 'all', 'allowlist', 'denylist' ), true ) ) {
+					continue;
+				}
+				if ( ! isset( $existing['role_policies'][ $role ] ) ) {
+					$existing['role_policies'][ $role ] = array( 'mode' => $mode, 'tools' => array() );
+				} else {
+					$existing['role_policies'][ $role ]['mode'] = $mode;
+				}
+			}
+		}
+
+		update_option( 'praisonai_mcp_rbac', $existing, false );
+
+		wp_safe_redirect( add_query_arg( array( 'page' => 'praisonai-mcp', 'tab' => 'tools', 'saved' => '1' ), admin_url( 'admin.php' ) ) );
+		exit;
+	}
+
+	/**
+	 * Export audit log as CSV (with formula-injection neutralization).
+	 */
+	public function handle_export_audit() {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( esc_html__( 'Forbidden.', 'praisonai-mcp' ), 403 );
+		}
+		check_admin_referer( 'praisonai_mcp_export_audit_action' );
+
+		$rows = Audit_Log::query( array( 'limit' => 500 ) );
+		header( 'Content-Type: text/csv; charset=utf-8' );
+		header( 'Content-Disposition: attachment; filename="praisonai-mcp-audit-log.csv"' );
+		header( 'X-Content-Type-Options: nosniff' );
+		header( 'Cache-Control: no-store' );
+
+		$cols  = array( 'id', 'created_at', 'user_id', 'client_id', 'method', 'tool_name', 'status', 'duration_ms', 'ip_address', 'snapshot_id', 'entry_hash', 'error_message' );
+		$lines = array( implode( ',', $cols ) );
+		foreach ( $rows as $row ) {
+			$safe_row = array();
+			foreach ( $cols as $col ) {
+				$val = (string) ( $row[ $col ] ?? '' );
+				if ( '' !== $val && in_array( $val[0], array( '=', '+', '-', '@' ), true ) ) {
+					$val = "'" . $val;
+				}
+				$safe_row[] = '"' . str_replace( '"', '""', $val ) . '"';
+			}
+			$lines[] = implode( ',', $safe_row );
+		}
+		// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Plain text CSV attachment with Content-Type: text/csv and RFC 4180 quoting.
+		echo implode( "\r\n", $lines ) . "\r\n";
+		exit;
+	}
+
+	/**
+	 * AJAX: Create a scoped Personal Access Token.
+	 */
+	public function ajax_create_pat() {
+		check_ajax_referer( 'praisonai_mcp_admin_ajax', 'nonce' );
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( array( 'message' => __( 'Forbidden.', 'praisonai-mcp' ) ), 403 );
+		}
+
+		$label  = sanitize_text_field( wp_unslash( $_POST['label'] ?? 'MCP Agent Token' ) );
+		$scopes = sanitize_text_field( wp_unslash( $_POST['scopes'] ?? 'mcp:read mcp:write mcp:seo' ) );
+		$days   = absint( $_POST['days'] ?? 90 );
+
+		$res = OAuth_Server::create_personal_access_token( get_current_user_id(), $label, $scopes, $days );
+		if ( is_wp_error( $res ) ) {
+			wp_send_json_error( array( 'message' => $res->get_error_message() ), 500 );
+		}
+		wp_send_json_success( $res );
+	}
+
+	/**
+	 * AJAX: Revoke an access token or PAT.
+	 */
+	public function ajax_revoke_token() {
+		check_ajax_referer( 'praisonai_mcp_admin_ajax', 'nonce' );
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( array( 'message' => __( 'Forbidden.', 'praisonai-mcp' ) ), 403 );
+		}
+		$token_id = absint( $_POST['token_id'] ?? 0 );
+		OAuth_Server::revoke_token_by_id( $token_id );
+		wp_send_json_success( array( 'revoked' => true ) );
+	}
+
+	/**
+	 * AJAX: Revoke an OAuth client / AI agent and all its tokens.
+	 */
+	public function ajax_revoke_client() {
+		check_ajax_referer( 'praisonai_mcp_admin_ajax', 'nonce' );
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( array( 'message' => __( 'Forbidden.', 'praisonai-mcp' ) ), 403 );
+		}
+		$client_id = sanitize_text_field( wp_unslash( $_POST['client_id'] ?? '' ) );
+		OAuth_Server::revoke_client( $client_id );
+		wp_send_json_success( array( 'revoked' => true ) );
+	}
+
+	/**
+	 * AJAX: Approve or reject a pending HITL approval request.
+	 */
+	public function ajax_review_approval() {
+		check_ajax_referer( 'praisonai_mcp_admin_ajax', 'nonce' );
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( array( 'message' => __( 'Forbidden.', 'praisonai-mcp' ) ), 403 );
+		}
+		$uuid     = sanitize_text_field( wp_unslash( $_POST['approval_id'] ?? '' ) );
+		$decision = sanitize_key( wp_unslash( $_POST['decision'] ?? '' ) );
+		$note     = sanitize_text_field( wp_unslash( $_POST['note'] ?? '' ) );
+
+		$res = ( 'approve' === $decision )
+			? Approvals::approve_and_execute( $uuid, get_current_user_id(), $note )
+			: Approvals::reject( $uuid, get_current_user_id(), $note );
+
+		if ( is_wp_error( $res ) ) {
+			wp_send_json_error( array( 'message' => $res->get_error_message() ), 400 );
+		}
+		wp_send_json_success( array( 'result' => $res ) );
+	}
+
+	/**
+	 * AJAX: Restore a 72-hour rollback snapshot.
+	 */
+	public function ajax_restore_snapshot() {
+		check_ajax_referer( 'praisonai_mcp_admin_ajax', 'nonce' );
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( array( 'message' => __( 'Forbidden.', 'praisonai-mcp' ) ), 403 );
+		}
+		$uuid = sanitize_text_field( wp_unslash( $_POST['snapshot_uuid'] ?? '' ) );
+		$res  = Snapshots::restore( $uuid, get_current_user_id() );
+		if ( is_wp_error( $res ) ) {
+			wp_send_json_error( array( 'message' => $res->get_error_message() ), 400 );
+		}
+		wp_send_json_success( $res );
+	}
+
+	/**
+	 * AJAX: Verify tamper-evident cryptographic audit log hash chain.
+	 */
+	public function ajax_verify_audit_chain() {
+		check_ajax_referer( 'praisonai_mcp_admin_ajax', 'nonce' );
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( array( 'message' => __( 'Forbidden.', 'praisonai-mcp' ) ), 403 );
+		}
+		wp_send_json_success( Audit_Log::verify_chain_integrity( 250 ) );
+	}
+}

@@ -1,0 +1,93 @@
+# WordPress.org SVN Deployment for PraisonAI MCP Server
+# Mirrors ~/seo-wordpress/.github/workflows/deploy.yml
+#
+# Runs automatically when:
+#   1. Manually triggered via workflow_dispatch (with optional dry_run), OR
+#   2. A new version tag matching v*.*.* is pushed (e.g. git tag v1.0.0 && git push origin v1.0.0)
+
+name: Deploy to WordPress.org
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry run (do not commit to SVN)'
+        required: false
+        default: false
+        type: boolean
+  push:
+    tags:
+      - 'v*.*.*'
+
+jobs:
+  test:
+    name: PHP Lint & Automated Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+      - name: Lint PHP files
+        run: find . -name '*.php' -not -path './vendor/*' -not -path './dist/*' -print0 | xargs -0 -n1 php -l
+      - name: Run PraisonAI MCP test suite
+        run: php tests/run-tests.php
+
+  deploy:
+    name: Deploy to WordPress.org SVN
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Get version from plugin file
+        id: plugin_version
+        run: |
+          VERSION=$(grep -m1 "Version:" praisonai-mcp.php | sed 's/.*Version:[[:space:]]*//' | tr -d '[:space:]')
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Plugin version: $VERSION"
+
+      - name: Sync version to readme.txt
+        run: |
+          VERSION="${{ steps.plugin_version.outputs.version }}"
+          sed -i "s/^Stable tag:.*/Stable tag: $VERSION/" readme.txt
+          echo "Synced readme.txt Stable tag to: $VERSION"
+
+      - name: Verify tag matches plugin version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          TAG_VERSION="${GITHUB_REF#refs/tags/v}"
+          PLUGIN_VERSION="${{ steps.plugin_version.outputs.version }}"
+          if [ "$TAG_VERSION" != "$PLUGIN_VERSION" ]; then
+            echo "Error: Tag version ($TAG_VERSION) does not match plugin version ($PLUGIN_VERSION)"
+            exit 1
+          fi
+
+      - name: Check WordPress.org SVN credentials
+        id: svn_check
+        env:
+          SVN_USER: ${{ secrets.SVN_USERNAME }}
+          SVN_PASS: ${{ secrets.SVN_PASSWORD }}
+        run: |
+          if [ -n "$SVN_USER" ] && [ -n "$SVN_PASS" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "SVN_USERNAME / SVN_PASSWORD secrets not yet configured — skipping SVN deploy until WordPress.org approves plugin."
+          fi
+
+      - name: WordPress Plugin Deploy
+        if: ${{ !inputs.dry_run && steps.svn_check.outputs.configured == 'true' }}
+        uses: 10up/action-wordpress-plugin-deploy@stable
+        env:
+          SVN_USERNAME: ${{ secrets.SVN_USERNAME }}
+          SVN_PASSWORD: ${{ secrets.SVN_PASSWORD }}
+          SLUG: praisonai-mcp
+          VERSION: ${{ steps.plugin_version.outputs.version }}
+          ASSETS_DIR: assets-wporg
+
+      - name: Dry run summary
+        if: ${{ inputs.dry_run }}
+        run: |
+          echo "Dry run — would deploy praisonai-mcp version ${{ steps.plugin_version.outputs.version }} honoring .distignore"

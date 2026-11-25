@@ -1,0 +1,109 @@
+<?php
+/**
+ * Self-Governance MCP Tools: 72-Hour Undo/Rollback Snapshots & HITL Approval Status Polling.
+ *
+ * @package PraisonAI_MCP
+ */
+
+namespace PraisonAI_MCP\Tools;
+
+use PraisonAI_MCP\Approvals;
+use PraisonAI_MCP\Snapshots;
+
+if ( ! defined( 'ABSPATH' ) ) {
+	exit;
+}
+
+/**
+ * Lets AI agents inspect rollback snapshots, restore prior states, and check HITL approval outcomes.
+ */
+class Tools_Governance implements Tool_Provider {
+
+	/**
+	 * Always available.
+	 *
+	 * @return bool
+	 */
+	public function is_available() {
+		return true;
+	}
+
+	/**
+	 * Register governance tools.
+	 *
+	 * @return array
+	 */
+	public function get_tools() {
+		return array(
+			array(
+				'name'        => 'snapshot_list',
+				'module'      => 'governance',
+				'description' => 'List recent 72-hour rollback snapshots captured prior to AI mutations.',
+				'capability'  => 'edit_posts',
+				'scope'       => 'mcp:read',
+				'annotations' => array( 'readOnlyHint' => true, 'destructiveHint' => false, 'idempotentHint' => true, 'openWorldHint' => false ),
+				'inputSchema' => array(
+					'type'       => 'object',
+					'properties' => array(
+						'limit' => array( 'type' => 'integer', 'default' => 25, 'maximum' => 100 ),
+					),
+				),
+				'callback'    => static function ( $args ) {
+					$items = Snapshots::list_snapshots( absint( $args['limit'] ?? 25 ) );
+					return array( 'count' => count( $items ), 'snapshots' => $items );
+				},
+			),
+			array(
+				'name'        => 'snapshot_restore',
+				'module'      => 'governance',
+				'description' => 'Undo an AI change by restoring a captured 72-hour rollback snapshot by snapshot_uuid or ID.',
+				'capability'  => 'edit_posts',
+				'scope'       => 'mcp:write',
+				'annotations' => array( 'readOnlyHint' => false, 'destructiveHint' => false, 'idempotentHint' => true, 'openWorldHint' => false ),
+				'inputSchema' => array(
+					'type'       => 'object',
+					'required'   => array( 'snapshot_id' ),
+					'properties' => array(
+						'snapshot_id' => array( 'type' => 'string', 'description' => 'Snapshot UUID or numeric ID.' ),
+					),
+				),
+				'callback'    => static function ( $args ) {
+					return Snapshots::restore( $args['snapshot_id'] ?? '' );
+				},
+			),
+			array(
+				'name'        => 'approval_get_status',
+				'module'      => 'governance',
+				'description' => 'Check the review status and result of a Human-in-the-Loop (HITL) approval request.',
+				'capability'  => 'read',
+				'scope'       => 'mcp:read',
+				'annotations' => array( 'readOnlyHint' => true, 'destructiveHint' => false, 'idempotentHint' => true, 'openWorldHint' => false ),
+				'inputSchema' => array(
+					'type'       => 'object',
+					'required'   => array( 'approval_id' ),
+					'properties' => array(
+						'approval_id' => array( 'type' => 'string' ),
+					),
+				),
+				'callback'    => static function ( $args, $auth ) {
+					$row = Approvals::get_by_uuid( (string) ( $args['approval_id'] ?? '' ) );
+					if ( ! $row ) {
+						return new \WP_Error( 'not_found', __( 'Approval request not found.', 'praisonai-mcp' ) );
+					}
+					// Ownership check: users may only check their own approval requests unless administrator.
+					if ( (int) $row['user_id'] !== (int) ( $auth['user_id'] ?? 0 ) && ! current_user_can( 'manage_options' ) ) {
+						return new \WP_Error( 'forbidden', __( 'Permission denied to view this approval request.', 'praisonai-mcp' ) );
+					}
+					return array(
+						'approval_id' => $row['approval_uuid'],
+						'tool_name'   => $row['tool_name'],
+						'status'      => $row['status'],
+						'expires_at'  => $row['expires_at'],
+						'reviewed_at' => $row['reviewed_at'],
+						'result'      => ! empty( $row['result_json'] ) ? json_decode( $row['result_json'], true ) : null,
+					);
+				},
+			),
+		);
+	}
+}

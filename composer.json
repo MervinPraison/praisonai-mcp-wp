@@ -1,0 +1,27 @@
+{
+    "name": "praison/praisonai-mcp",
+    "description": "100% Free & Open-Source Enterprise Model Context Protocol (MCP) Server for WordPress.",
+    "keywords": [
+        "wordpress",
+        "mcp",
+        "model-context-protocol",
+        "ai",
+        "oauth2",
+        "praisonai"
+    ],
+    "homepage": "https://github.com/MervinPraison/praisonai-mcp-wp",
+    "license": "GPL-2.0-or-later",
+    "authors": [
+        {
+            "name": "Mervin Praison",
+            "homepage": "https://praison.com"
+        }
+    ],
+    "type": "wordpress-plugin",
+    "require": {
+        "php": ">=7.4"
+    },
+    "scripts": {
+        "test": "php tests/run-tests.php"
+    }
+}
