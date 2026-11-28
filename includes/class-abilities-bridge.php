@@ -14,7 +14,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 /**
  * Bridges WordPress core Abilities API with PraisonAI MCP Server.
  * - Imports any third-party/core abilities registered via wp_register_ability() as governed MCP tools.
- * - Registers PraisonAI MCP tools into WordPress Abilities API when available.
+ * - Optionally registers PraisonAI MCP tools into WordPress Abilities API when explicitly enabled.
  */
 class Abilities_Bridge {
 
@@ -29,7 +29,7 @@ class Abilities_Bridge {
 		if ( function_exists( 'wp_register_ability_category' ) ) {
 			add_action( 'wp_abilities_api_categories_init', array( $this, 'register_ability_category' ), 10 );
 		}
-		if ( function_exists( 'wp_register_ability' ) ) {
+		if ( ! empty( $settings['abilities_bridge_export_enabled'] ) && function_exists( 'wp_register_ability' ) ) {
 			add_action( 'wp_abilities_api_init', array( $this, 'export_tools_as_abilities' ), 20 );
 		}
 	}
@@ -67,7 +67,6 @@ class Abilities_Bridge {
 
 		$tools = array();
 		foreach ( $abilities as $ability_name => $ability ) {
-			// Avoid circular re-import of our own exported abilities.
 			if ( 0 === strpos( (string) $ability_name, 'praisonai-mcp/' ) ) {
 				continue;
 			}
@@ -114,9 +113,18 @@ class Abilities_Bridge {
 			return;
 		}
 
-		$tools = Plugin::instance()->mcp_server()->get_all_tools( false );
+		$settings = Security::get_settings();
+		if ( empty( $settings['abilities_bridge_export_enabled'] ) ) {
+			return;
+		}
+
+		$tools  = Plugin::instance()->mcp_server()->get_all_tools( false );
+		$server = Plugin::instance()->mcp_server();
+
 		foreach ( $tools as $tool ) {
 			$ability_id = 'praisonai-mcp/' . str_replace( '_', '-', $tool['name'] );
+			$tool_name  = $tool['name'];
+
 			wp_register_ability(
 				$ability_id,
 				array(
@@ -124,9 +132,31 @@ class Abilities_Bridge {
 					'description'         => $tool['description'],
 					'category'            => 'praisonai-mcp',
 					'input_schema'        => $tool['inputSchema'],
-					'execute_callback'    => $tool['callback'],
-					'permission_callback' => static function () use ( $tool ) {
-						return current_user_can( $tool['capability'] ?? 'read' );
+					'execute_callback'    => static function ( $args ) use ( $server, $tool_name ) {
+						$user_id = get_current_user_id();
+						if ( ! $user_id ) {
+							return new \WP_Error( 'not_logged_in', __( 'Authentication required.', 'praisonai-mcp' ) );
+						}
+						$auth = array(
+							'user_id'   => $user_id,
+							'client_id' => 'wp-abilities-api',
+							'scopes'    => OAuth_Server::get_supported_scopes(),
+							'auth_type' => 'abilities_api',
+						);
+						return $server->execute_governed_tool( $tool_name, is_array( $args ) ? $args : array(), $auth );
+					},
+					'permission_callback' => static function () use ( $server, $tool ) {
+						$user_id = get_current_user_id();
+						if ( ! $user_id ) {
+							return false;
+						}
+						$auth = array(
+							'user_id'   => $user_id,
+							'client_id' => 'wp-abilities-api',
+							'scopes'    => OAuth_Server::get_supported_scopes(),
+							'auth_type' => 'abilities_api',
+						);
+						return ! is_wp_error( RBAC::can_execute_tool( $tool, $auth ) );
 					},
 					'meta'                => array(
 						'annotations' => array(

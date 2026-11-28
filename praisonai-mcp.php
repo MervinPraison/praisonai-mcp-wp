@@ -3,7 +3,7 @@
  * Plugin Name:       PraisonAI MCP
  * Plugin URI:        https://github.com/MervinPraison/praisonai-mcp-wp
  * Description:       100% Free & Open-Source Enterprise Model Context Protocol (MCP) Server for WordPress. Self-hosted OAuth 2.1 (PKCE, DCR, CIMD, Replay Detection), Granular RBAC, DLP/PII Masking, HITL Approvals, Prompt Injection Guard, Tamper-Evident Audit Chain, 72h Undo, Dry-Run & 10-Client Onboarding.
- * Version:           1.0.0
+ * Version:           1.0.1
  * Requires at least: 6.4
  * Requires PHP:      7.4
  * Author:            Mervin Praison
@@ -19,7 +19,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'PRAISONAI_MCP_VERSION', '1.0.0' );
+define( 'PRAISONAI_MCP_VERSION', '1.0.1' );
 define( 'PRAISONAI_MCP_FILE', __FILE__ );
 define( 'PRAISONAI_MCP_DIR', plugin_dir_path( __FILE__ ) );
 define( 'PRAISONAI_MCP_URL', plugin_dir_url( __FILE__ ) );

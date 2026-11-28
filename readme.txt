@@ -4,7 +4,7 @@ Tags: mcp, model context protocol, ai, oauth, woocommerce
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.0.0
+Stable tag: 1.0.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -16,14 +16,14 @@ License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
 Connect AI assistants and coding agents — including **Claude.ai**, **Claude Desktop**, **Claude Code**, **ChatGPT**, **Grok / xAI**, **Cursor**, **VS Code / GitHub Copilot**, **Windsurf**, **Gemini CLI**, **n8n**, and **PraisonAI Agents** — directly to your WordPress site with strict security and governance controls.
 
-= What Makes PraisonAI MCP Unique? =
+= Key capabilities (100% free & self-hosted) =
 
-Unlike existing WordPress MCP plugins that either paywall enterprise governance behind monthly SaaS gateways or expose raw admin capabilities without guardrails, **PraisonAI MCP** uniquely combines all of the following 100% free and self-hosted:
+**PraisonAI MCP** includes the following on your own WordPress host (no PraisonAI cloud account required):
 
 1. **Tamper-Evident HMAC-SHA256 Hash-Chained Audit Log**: Every MCP execution is cryptographically linked (`prev_hash` → `entry_hash`) with 1-click integrity verification in WP Admin and WP-CLI (`wp praisonai-mcp verify-audit`).
 2. **Universal `_dry_run: true` Simulation Mode**: Preview any mutating tool call through full RBAC, WordPress capabilities, and Prompt Injection Guard without touching the database.
 3. **Anti-Tool-Poisoning SHA-256 Fingerprints**: Deterministic SHA-256 hashes per tool definition (including imported WordPress 6.9+ Abilities API tools) to detect unexpected tool schema tampering.
-4. **Full Self-Hosted OAuth 2.1 + Replay Detection**: Mandatory PKCE (`S256`), RFC 9728/8414 discovery, DCR, CIMD, OAuth 2.1 Section 4.3.1 refresh-token family revocation on replay, brute-force IP lockout, and `REDIRECT_HTTP_AUTHORIZATION` header resilience.
+4. **Full Self-Hosted OAuth 2.1 + Replay Detection**: Mandatory PKCE (`S256`), RFC 9728/8414 discovery, DCR, optional CIMD (off by default), OAuth 2.1 Section 4.3.1 refresh-token family revocation on replay, brute-force IP lockout, and `REDIRECT_HTTP_AUTHORIZATION` header resilience.
 5. **10-Client Guided Onboarding Wizard + Live 5-Point Self-Test**: 1-click Cursor & VS Code deep-link installers, Grok / xAI Web+CLI+API support, scoped permission presets, live Security Posture Score (0–100), and built-in MCP Playground.
 6. **Complete Enterprise Governance Free Forever**: Outbound DLP/PII masking, Human-in-the-Loop (HITL) approval queue, Prompt Injection Guard with `[UNTRUSTED_DATA]` markers, Read-Only & Drafts-Only Safe Modes, 72-Hour Undo Rollback Snapshots, Persistent Site Brand Voice Memory (`wordpress://site/brand-guidelines`), and bidirectional WordPress 6.9+ Abilities API + WP-CLI STDIO (`wp praisonai-mcp serve`).
 
@@ -35,7 +35,8 @@ Unlike existing WordPress MCP plugins that either paywall enterprise governance 
 
 = Enterprise Security & Governance (100% Free) =
 
-* **Self-Hosted OAuth 2.1 Server**: Mandatory PKCE (`S256`), RFC 9728 Protected Resource Metadata (`/.well-known/oauth-protected-resource`), RFC 8414 Authorization Server Metadata, RFC 7591 Dynamic Client Registration (DCR), Client ID Metadata Documents (CIMD), RFC 8707 Resource Indicators, RFC 7009 Token Revocation, and OAuth 2.1 Refresh Token Replay Detection.
+* **Self-Hosted OAuth 2.1 Server**: Mandatory PKCE (`S256`), RFC 9728 Protected Resource Metadata (`/.well-known/oauth-protected-resource`), RFC 8414 Authorization Server Metadata, RFC 7591 Dynamic Client Registration (DCR), optional Client ID Metadata Documents (CIMD, off by default), RFC 8707 Resource Indicators, RFC 7009 Token Revocation, and OAuth 2.1 Refresh Token Replay Detection.
+* **Remote site administration tools are off by default**: Plugin toggles, user-role edits, and similar actions require an explicit administrator opt-in under **PraisonAI MCP → Security**, plus HITL approval where enabled.
 * **Scoped Personal Access Tokens (PATs) & AI Agent Registry**: Tokens are SHA-256 hashed at rest, always expire, and revoke automatically on user logout, password reset, deletion, or role change.
 * **Granular Role-Based Access Control (RBAC)**: Toggle individual MCP tools globally or per WordPress role, backed by WordPress core capabilities, **Read-Only Safe Mode**, **Drafts-Only Safe Mode**, and anti-tool-poisoning SHA-256 schema fingerprints.
 * **DLP / PII Masking Engine**: Automatically masks emails, phone numbers, Luhn-verified credit cards, SSNs, Bearer tokens, and API secrets before outbound payloads reach AI models.
@@ -48,7 +49,7 @@ Unlike existing WordPress MCP plugins that either paywall enterprise governance 
 = Full MCP Protocol & WordPress Ecosystem Tools =
 
 * **Streamable HTTP & WP-CLI STDIO Transports**: Full MCP specification support for Tools, Resources (`wordpress://...`), Resource Templates, and Prompts, plus `wp praisonai-mcp serve`.
-* **WordPress 6.9+ Abilities API Bridge**: Bidirectional bridge importing registered WordPress core/plugin Abilities as governed MCP tools and registering built-in tools into `wp_abilities_api_init`.
+* **WordPress 6.9+ Abilities API Bridge**: Imports registered WordPress core/plugin Abilities as governed MCP tools; exporting MCP tools back into Abilities is optional and off by default.
 * **Block-by-Block Gutenberg Editor**: Parse, update, insert, and delete individual Gutenberg blocks without rewriting whole pages, with automatic multi-plugin cache flushing and HMAC-signed expiring draft preview links.
 * **Site Brand Voice & AI Guidelines**: Persistent editorial guidelines shared with every connected AI client via `initialize.instructions` and `wordpress://site/brand-guidelines`.
 * **Unified Multi-Plugin SEO Suite**: First-class native integration for **Praison AI SEO (`aiseo`)**, **Praison SEO WordPress (`seo-wordpress`)**, **Yoast SEO**, **Rank Math**, **AIOSEO**, and **SEOPress** — plus automated on-page and bulk SEO audits.
@@ -58,16 +59,17 @@ Unlike existing WordPress MCP plugins that either paywall enterprise governance 
 
 == External services ==
 
-PraisonAI MCP Server is 100% self-hosted and does NOT connect to any PraisonAI cloud service or third-party telemetry server. Outbound HTTP requests occur ONLY in two explicit, user-triggered scenarios:
+PraisonAI MCP Server is 100% self-hosted and does **not** send site usage or telemetry to PraisonAI or other analytics services. Local audit logs stay in your WordPress database. Outbound HTTP requests occur **only** in these explicit cases:
 
-1. **OAuth 2.1 Client ID Metadata Documents (CIMD)** (optional, can be disabled in Security settings): When an external MCP client identifies itself with an HTTPS `client_id` URL, WordPress fetches that URL's public OAuth client metadata JSON using `wp_safe_remote_get()` after SSRF validation.
-2. **Media Sideloading (`upload_media_from_url`)**: Only when an authorized user/agent explicitly invokes the `upload_media_from_url` tool with a public HTTPS image/PDF URL; validated for SSRF, MIME allowlist, and a 10MB file size cap.
+1. **OAuth 2.1 Client ID Metadata Documents (CIMD)** — **disabled by default**. If a site administrator enables CIMD under Security settings, WordPress may fetch a client’s public metadata JSON over HTTPS only after the administrator is signed in, using `wp_safe_remote_get()` with SSRF checks.
+2. **Media Sideloading (`upload_media_from_url`)** — only when an authorised MCP client invokes that tool with a public HTTPS URL (SSRF, MIME allowlist, 10MB cap).
 
 == Installation ==
 
 1. Upload the `praisonai-mcp` folder to `/wp-content/plugins/` or install via **Plugins → Add New → Upload Plugin**.
 2. Activate the plugin through the **Plugins** menu in WordPress.
-3. Open **PraisonAI MCP** in your WordPress Admin sidebar and follow the 3-step **Connect AI** wizard.
+3. Open **PraisonAI MCP** in your WordPress Admin sidebar and follow the 3-step **Connect AI** wizard (pick a client → choose a permission preset → run the live self-test).
+4. Leave **remote site administration tools** disabled unless you deliberately want AI clients to request plugin or user-management actions (always subject to OAuth scopes, capabilities, and HITL).
 
 == Frequently Asked Questions ==
 
@@ -93,6 +95,11 @@ Yes. `praisonai-mcp` automatically detects and integrates natively with `aiseo` 
 
 == Changelog ==
 
+= 1.0.1 =
+* CIMD and remote site administration tools are now off by default; Abilities export is off by default.
+* HITL approvals re-check RBAC and show full tool arguments; confidential OAuth clients must authenticate on token refresh.
+* Site option MCP tool uses a strict allowlist; recent-posts resource respects per-post read capabilities.
+
 = 1.0.0 =
 * Initial release of PraisonAI MCP Server for WordPress.
 * Added Streamable HTTP & WP-CLI STDIO MCP server (Tools, Resources, Resource Templates, Prompts, `_dry_run` simulation).
@@ -102,6 +109,9 @@ Yes. `praisonai-mcp` automatically detects and integrates natively with `aiseo` 
 * Added Core Content, Revisions, Block-by-Block Editor, Expiring Preview Links, Cache Flushing, Praison AI SEO & Praison SEO / Yoast / Rank Math / SEOPress, WooCommerce, Elementor, ACF, Forms, Governed REST Proxy, Safe Dev Diagnostics, and WordPress 6.9+ Abilities API Bridge.
 
 == Upgrade Notice ==
+
+= 1.0.1 =
+Hardening for WordPress.org review: safer defaults for CIMD, remote admin tools, and Abilities export.
 
 = 1.0.0 =
 Initial public release of PraisonAI MCP Server (100% Free & Open Source).

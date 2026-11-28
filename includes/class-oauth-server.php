@@ -420,7 +420,7 @@ class OAuth_Server {
 	 * @param string $client_id Client identifier.
 	 * @return array|\WP_Error
 	 */
-	public static function resolve_client( $client_id ) {
+	public static function resolve_client( $client_id, $allow_cimd_fetch = null ) {
 		global $wpdb;
 
 		$client_id = trim( (string) $client_id );
@@ -448,13 +448,60 @@ class OAuth_Server {
 			return $row;
 		}
 
-		// Check CIMD: client_id is an HTTPS URL serving client metadata JSON.
+		// CIMD: optional HTTPS client_id metadata fetch — never before a WordPress user is authenticated.
 		$settings = Security::get_settings();
-		if ( ! empty( $settings['oauth_allow_cimd'] ) && 0 === strpos( $client_id, 'https://' ) ) {
-			return self::fetch_cimd_client( $client_id );
+		if ( empty( $settings['oauth_allow_cimd'] ) || 0 !== strpos( $client_id, 'https://' ) ) {
+			return new \WP_Error( 'invalid_client', __( 'Unknown OAuth client.', 'praisonai-mcp' ) );
 		}
 
-		return new \WP_Error( 'invalid_client', __( 'Unknown OAuth client.', 'praisonai-mcp' ) );
+		if ( null === $allow_cimd_fetch ) {
+			$allow_cimd_fetch = is_user_logged_in();
+		}
+		if ( ! $allow_cimd_fetch ) {
+			return new \WP_Error(
+				'login_required',
+				__( 'Sign in to WordPress before connecting an OAuth client that uses a Client ID Metadata Document (CIMD) URL.', 'praisonai-mcp' )
+			);
+		}
+
+		return self::fetch_cimd_client( $client_id );
+	}
+
+	/**
+	 * Verify confidential client authentication at the token endpoint (client_secret_post or Basic).
+	 *
+	 * @param \WP_REST_Request $request  Token request.
+	 * @param string           $client_id Client ID.
+	 * @return true|\WP_Error
+	 */
+	public static function verify_confidential_client_authentication( $request, $client_id ) {
+		$client = self::resolve_client( $client_id, true );
+		if ( is_wp_error( $client ) ) {
+			return $client;
+		}
+
+		$client_type = (string) ( $client['client_type'] ?? 'public' );
+		$secret_hash = (string) ( $client['client_secret_hash'] ?? '' );
+		if ( 'confidential' !== $client_type && '' === $secret_hash ) {
+			return true;
+		}
+
+		$provided = (string) $request->get_param( 'client_secret' );
+		if ( '' === $provided ) {
+			$auth_hdr = (string) $request->get_header( 'authorization' );
+			if ( 0 === stripos( $auth_hdr, 'basic ' ) ) {
+				$decoded = base64_decode( substr( $auth_hdr, 6 ), true );
+				if ( is_string( $decoded ) && false !== strpos( $decoded, ':' ) ) {
+					list( , $provided ) = explode( ':', $decoded, 2 );
+				}
+			}
+		}
+
+		if ( '' === $provided || ! hash_equals( $secret_hash, Security::hash_token( $provided ) ) ) {
+			return new \WP_Error( 'invalid_client', __( 'Confidential client authentication failed.', 'praisonai-mcp' ) );
+		}
+
+		return true;
 	}
 
 	/**
@@ -806,6 +853,14 @@ class OAuth_Server {
 			);
 		}
 
+		$client_auth = self::verify_confidential_client_authentication( $request, $client_id );
+		if ( is_wp_error( $client_auth ) ) {
+			return Security::apply_security_headers(
+				new \WP_REST_Response( array( 'error' => 'invalid_client', 'error_description' => $client_auth->get_error_message() ), 401 ),
+				$rl
+			);
+		}
+
 		if ( ! self::verify_pkce_s256( $code_verifier, $row['code_challenge'] ) ) {
 			return Security::apply_security_headers(
 				new \WP_REST_Response( array( 'error' => 'invalid_grant', 'error_description' => 'PKCE verification failed.' ), 400 ),
@@ -902,6 +957,15 @@ class OAuth_Server {
 		if ( $client_id && $row['client_id'] !== $client_id ) {
 			return Security::apply_security_headers(
 				new \WP_REST_Response( array( 'error' => 'invalid_grant' ), 400 ),
+				$rl
+			);
+		}
+
+		$effective_client_id = $client_id ? $client_id : (string) $row['client_id'];
+		$client_auth         = self::verify_confidential_client_authentication( $request, $effective_client_id );
+		if ( is_wp_error( $client_auth ) ) {
+			return Security::apply_security_headers(
+				new \WP_REST_Response( array( 'error' => 'invalid_client', 'error_description' => $client_auth->get_error_message() ), 401 ),
 				$rl
 			);
 		}

@@ -312,6 +312,8 @@ class Admin {
 			'audit_log_enabled',
 			'governed_rest_enabled',
 			'abilities_bridge_enabled',
+			'abilities_bridge_export_enabled',
+			'remote_admin_tools_enabled',
 			'auto_flush_cache',
 			'delete_data_on_uninstall',
 		);

@@ -78,7 +78,8 @@ $prm = OAuth_Server::get_protected_resource_metadata();
 pmcp_assert( ! empty( $prm['resource'] ) && ! empty( $prm['authorization_servers'] ), 'RFC 9728 Protected Resource Metadata valid' );
 
 $asm = OAuth_Server::get_authorization_server_metadata();
-pmcp_assert( in_array( 'S256', $asm['code_challenge_methods_supported'], true ) && ! empty( $asm['client_id_metadata_document_supported'] ), 'RFC 8414 Metadata enforces PKCE S256 + CIMD' );
+pmcp_assert( in_array( 'S256', $asm['code_challenge_methods_supported'], true ), 'RFC 8414 Metadata enforces PKCE S256' );
+pmcp_assert( empty( $asm['client_id_metadata_document_supported'] ), 'CIMD is off by default in server metadata' );
 
 $verifier  = str_repeat( 'a', 48 );
 $challenge = rtrim( strtr( base64_encode( hash( 'sha256', $verifier, true ) ), '+/', '-_' ), '=' );
@@ -120,6 +121,7 @@ $all_tools   = $server->get_all_tools();
 
 pmcp_assert( true === RBAC::can_execute_tool( $all_tools['update_post_block'], $editor_auth ), 'Editor allowed to use update_post_block' );
 pmcp_assert( is_wp_error( RBAC::can_execute_tool( $all_tools['toggle_plugin'], $editor_auth ) ), 'Editor blocked from toggle_plugin (least privilege)' );
+pmcp_assert( is_wp_error( RBAC::can_execute_tool( $all_tools['toggle_plugin'], $admin_auth ) ), 'toggle_plugin blocked while remote admin tools are disabled (default)' );
 pmcp_assert( is_wp_error( RBAC::can_execute_tool( $all_tools['create_post'], $sub_auth ) ), 'Subscriber blocked from create_post (fail-closed)' );
 
 // Toggle Read-Only Safe Mode.

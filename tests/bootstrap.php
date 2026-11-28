@@ -310,7 +310,29 @@ function user_can( $user, $cap ) {
 	return $user && ! empty( $user->caps[ $cap ] );
 }
 function current_user_can( $cap, ...$args ) {
-	return user_can( get_current_user_id(), $cap );
+	$user_id = get_current_user_id();
+	if ( 'read_post' === $cap && isset( $args[0] ) ) {
+		$post = get_post( $args[0] );
+		if ( $post && 'publish' === $post->post_status ) {
+			return user_can( $user_id, 'read' );
+		}
+		return user_can( $user_id, 'edit_posts' );
+	}
+	if ( 'edit_post' === $cap && isset( $args[0] ) ) {
+		return user_can( $user_id, 'edit_posts' );
+	}
+	return user_can( $user_id, $cap );
+}
+function get_post_type_object( $post_type ) {
+	$post_type = sanitize_key( (string) $post_type );
+	if ( ! in_array( $post_type, array( 'post', 'page' ), true ) ) {
+		return null;
+	}
+	$obj        = new stdClass();
+	$obj->cap   = new stdClass();
+	$obj->cap->create_posts = ( 'page' === $post_type ) ? 'edit_pages' : 'edit_posts';
+	$obj->cap->edit_posts   = ( 'page' === $post_type ) ? 'edit_pages' : 'edit_posts';
+	return $obj;
 }
 function get_option( $k, $default = false ) { return array_key_exists( $k, $GLOBALS['pmcp_test_options'] ) ? $GLOBALS['pmcp_test_options'][ $k ] : $default; }
 function add_option( $k, $v ) { if ( ! array_key_exists( $k, $GLOBALS['pmcp_test_options'] ) ) { $GLOBALS['pmcp_test_options'][ $k ] = $v; } return true; }

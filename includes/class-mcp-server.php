@@ -63,7 +63,8 @@ class MCP_Server {
 				array(
 					'methods'             => array( 'POST', 'GET', 'DELETE' ),
 					'callback'            => array( $this, 'handle_http_request' ),
-					'permission_callback' => '__return_true', // Auth is enforced inside handler to emit RFC 9728 WWW-Authenticate header.
+					// Public route surface: OAuth Bearer/PAT auth, rate limits, and RBAC are enforced inside handle_http_request (RFC 9728 WWW-Authenticate on 401).
+					'permission_callback' => '__return_true',
 				),
 			)
 		);
@@ -639,11 +640,52 @@ class MCP_Server {
 			return new \WP_Error( 'unknown_tool', __( 'Tool callback is unavailable.', 'praisonai-mcp' ) );
 		}
 
+		if ( isset( $arguments['_pmcp_auth_scopes'] ) ) {
+			unset( $arguments['_pmcp_auth_scopes'] );
+		}
+
 		try {
 			return call_user_func( $tools[ $tool_name ]['callback'], $arguments, $auth );
 		} catch ( \Throwable $e ) {
 			return new \WP_Error( 'tool_exception', __( 'Tool execution failed due to an internal error.', 'praisonai-mcp' ) );
 		}
+	}
+
+	/**
+	 * Execute a tool through the same RBAC and Prompt Guard pipeline used by MCP (no HITL queue).
+	 * Used by the WordPress Abilities API export bridge so admin tools cannot bypass governance.
+	 *
+	 * @param string $tool_name Tool name.
+	 * @param array  $arguments Arguments.
+	 * @param array  $auth      Auth context.
+	 * @return mixed|\WP_Error
+	 */
+	public function execute_governed_tool( $tool_name, $arguments, $auth ) {
+		$tools = $this->get_all_tools();
+		if ( ! isset( $tools[ $tool_name ] ) ) {
+			return new \WP_Error( 'unknown_tool', __( 'Unknown tool.', 'praisonai-mcp' ) );
+		}
+
+		$tool = $tools[ $tool_name ];
+
+		$allowed = RBAC::can_execute_tool( $tool, $auth );
+		if ( is_wp_error( $allowed ) ) {
+			return $allowed;
+		}
+
+		$guard = Prompt_Guard::inspect_arguments( $tool_name, $arguments );
+		if ( is_wp_error( $guard ) ) {
+			return $guard;
+		}
+
+		if ( RBAC::requires_hitl_approval( $tool ) ) {
+			return new \WP_Error(
+				'hitl_required',
+				__( 'This tool requires Human-in-the-Loop approval via the MCP HTTP transport.', 'praisonai-mcp' )
+			);
+		}
+
+		return $this->execute_tool_bypass_hitl( $tool_name, $arguments, $auth );
 	}
 
 	/**
@@ -738,24 +780,33 @@ class MCP_Server {
 				'mcp_version' => PRAISONAI_MCP_VERSION,
 			);
 		} elseif ( 'wordpress://posts/recent' === $uri ) {
+			$user_id = absint( $auth['user_id'] ?? 0 );
+			if ( $user_id ) {
+				wp_set_current_user( $user_id );
+			}
+			$statuses = array( 'publish' );
+			if ( user_can( $user_id, 'edit_posts' ) ) {
+				$statuses = array( 'publish', 'draft', 'pending', 'future' );
+			}
 			$posts = get_posts(
 				array(
 					'numberposts' => 20,
-					'post_status' => array( 'publish', 'draft', 'future' ),
+					'post_status' => $statuses,
 				)
 			);
-			$data  = array_map(
-				static function ( $p ) {
-					return array(
-						'id'       => (int) $p->ID,
-						'title'    => $p->post_title,
-						'status'   => $p->post_status,
-						'date'     => $p->post_date_gmt,
-						'url'      => get_permalink( $p->ID ),
-					);
-				},
-				$posts
-			);
+			$data  = array();
+			foreach ( $posts as $p ) {
+				if ( ! current_user_can( 'read_post', $p->ID ) ) {
+					continue;
+				}
+				$data[] = array(
+					'id'     => (int) $p->ID,
+					'title'  => $p->post_title,
+					'status' => $p->post_status,
+					'date'   => $p->post_date_gmt,
+					'url'    => get_permalink( $p->ID ),
+				);
+			}
 		} elseif ( 'wordpress://plugins/active' === $uri ) {
 			$data = array(
 				'active_plugins' => (array) get_option( 'active_plugins', array() ),

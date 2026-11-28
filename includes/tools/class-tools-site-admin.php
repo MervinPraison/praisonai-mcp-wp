@@ -21,24 +21,28 @@ if ( ! defined( 'ABSPATH' ) ) {
 class Tools_Site_Admin implements Tool_Provider {
 
 	/**
-	 * Option keys strictly blocked from reading or writing via MCP.
+	 * Site options that may be read or updated via MCP when remote admin tools are enabled.
 	 *
 	 * @var array
 	 */
-	private static $blocked_options = array(
-		'praisonai_mcp_signing_key',
-		'praisonai_mcp_settings',
-		'praisonai_mcp_rbac',
-		'active_plugins',
-		'siteurl',
-		'home',
-		'admin_email',
-		'mailserver_pass',
-		'mailserver_login',
-		'cron',
-		'secret',
-		'auth_key',
-		'secure_auth_key',
+	private static $allowed_options = array(
+		'blogname',
+		'blogdescription',
+		'date_format',
+		'time_format',
+		'timezone_string',
+		'start_of_week',
+		'default_category',
+		'posts_per_page',
+		'comments_per_page',
+		'default_comment_status',
+		'default_ping_status',
+		'thumbnail_size_w',
+		'thumbnail_size_h',
+		'medium_size_w',
+		'medium_size_h',
+		'large_size_w',
+		'large_size_h',
 	);
 
 	/**
@@ -592,8 +596,8 @@ class Tools_Site_Admin implements Tool_Provider {
 	 */
 	public function tool_get_site_option( $args ) {
 		$key = sanitize_key( (string) ( $args['option_name'] ?? '' ) );
-		if ( '' === $key || self::is_blocked_option( $key ) ) {
-			return new \WP_Error( 'blocked_option', __( 'Reading this sensitive site option via MCP is forbidden.', 'praisonai-mcp' ) );
+		if ( '' === $key || ! self::is_allowed_option( $key ) ) {
+			return new \WP_Error( 'blocked_option', __( 'Reading this site option via MCP is forbidden. Only a small allowlist of display and editorial settings is permitted.', 'praisonai-mcp' ) );
 		}
 		return array(
 			'option_name' => $key,
@@ -609,8 +613,8 @@ class Tools_Site_Admin implements Tool_Provider {
 	 */
 	public function tool_update_site_option( $args ) {
 		$key = sanitize_key( (string) ( $args['option_name'] ?? '' ) );
-		if ( '' === $key || self::is_blocked_option( $key ) ) {
-			return new \WP_Error( 'blocked_option', __( 'Modifying this sensitive site option via MCP is forbidden.', 'praisonai-mcp' ) );
+		if ( '' === $key || ! self::is_allowed_option( $key ) ) {
+			return new \WP_Error( 'blocked_option', __( 'Modifying this site option via MCP is forbidden. Only a small allowlist of display and editorial settings is permitted.', 'praisonai-mcp' ) );
 		}
 
 		$snapshot_id = Snapshots::capture_option( $key, 'update_site_option' );
@@ -734,20 +738,12 @@ class Tools_Site_Admin implements Tool_Provider {
 	}
 
 	/**
-	 * Check whether an option key is blocked for security.
+	 * Check whether an option key is on the MCP allowlist.
 	 *
 	 * @param string $key Option key.
 	 * @return bool
 	 */
-	private static function is_blocked_option( $key ) {
-		if ( in_array( $key, self::$blocked_options, true ) ) {
-			return true;
-		}
-		foreach ( array( 'secret', 'password', 'pass', 'token', 'key', 'salt', 'license', 'oauth' ) as $needle ) {
-			if ( false !== strpos( $key, $needle ) ) {
-				return true;
-			}
-		}
-		return false;
+	private static function is_allowed_option( $key ) {
+		return in_array( $key, self::$allowed_options, true );
 	}
 }

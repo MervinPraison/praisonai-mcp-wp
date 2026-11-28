@@ -33,6 +33,9 @@ class Approvals {
 		$expires_at = gmdate( 'Y-m-d H:i:s', time() + ( $hours * HOUR_IN_SECONDS ) );
 		$table      = $wpdb->prefix . 'praisonai_mcp_approvals';
 
+		$stored_arguments = is_array( $arguments ) ? $arguments : array();
+		$stored_arguments['_pmcp_auth_scopes'] = array_values( array_unique( (array) ( $auth['scopes'] ?? array() ) ) );
+
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		$inserted = $wpdb->insert(
 			$table,
@@ -41,7 +44,7 @@ class Approvals {
 				'user_id'        => absint( $auth['user_id'] ?? 0 ),
 				'client_id'      => sanitize_text_field( $auth['client_id'] ?? '' ),
 				'tool_name'      => sanitize_text_field( $tool_name ),
-				'arguments_json' => wp_json_encode( $arguments ),
+				'arguments_json' => wp_json_encode( $stored_arguments ),
 				'status'         => 'pending',
 				'expires_at'     => $expires_at,
 				'created_at'     => current_time( 'mysql', true ),
@@ -159,6 +162,10 @@ class Approvals {
 	public static function approve_and_execute( $uuid, $reviewer_id, $note = '' ) {
 		global $wpdb;
 
+		if ( ! user_can( (int) $reviewer_id, 'manage_options' ) ) {
+			return new \WP_Error( 'forbidden', __( 'Only a site administrator may approve HITL requests.', 'praisonai-mcp' ) );
+		}
+
 		$row = self::get_by_uuid( $uuid );
 		if ( ! $row ) {
 			return new \WP_Error( 'not_found', __( 'Approval request not found.', 'praisonai-mcp' ) );
@@ -168,15 +175,34 @@ class Approvals {
 		}
 
 		$arguments = json_decode( (string) $row['arguments_json'], true ) ?: array();
-		$auth      = array(
+		$scopes    = array();
+		if ( isset( $arguments['_pmcp_auth_scopes'] ) && is_array( $arguments['_pmcp_auth_scopes'] ) ) {
+			$scopes = $arguments['_pmcp_auth_scopes'];
+		}
+		unset( $arguments['_pmcp_auth_scopes'] );
+
+		$auth = array(
 			'user_id'   => (int) $row['user_id'],
 			'client_id' => $row['client_id'],
-			'scopes'    => OAuth_Server::get_supported_scopes(),
+			'scopes'    => $scopes ? $scopes : array( 'mcp:read' ),
 			'auth_type' => 'hitl_approved',
 		);
 
+		$tools = Plugin::instance()->mcp_server()->get_all_tools();
+		$tool  = $tools[ $row['tool_name'] ] ?? null;
+		if ( ! $tool ) {
+			return new \WP_Error( 'unknown_tool', __( 'Tool is no longer registered.', 'praisonai-mcp' ) );
+		}
+
 		$prev_user = get_current_user_id();
 		wp_set_current_user( (int) $row['user_id'] );
+
+		$allowed = RBAC::can_execute_tool( $tool, $auth );
+		if ( is_wp_error( $allowed ) ) {
+			wp_set_current_user( $prev_user );
+			return $allowed;
+		}
+
 		$result = Plugin::instance()->mcp_server()->execute_tool_bypass_hitl( $row['tool_name'], $arguments, $auth );
 		wp_set_current_user( $prev_user );
 

@@ -535,10 +535,12 @@ $scope_presets = array(
 							<label class="pmcp-check"><input type="checkbox" name="drafts_only_mode" value="1" <?php checked( ! empty( $settings['drafts_only_mode'] ) ); ?> /> <?php esc_html_e( 'Drafts-Only Safe Mode (forces posts to draft & blocks destructive actions)', 'praisonai-mcp' ); ?></label>
 							<label class="pmcp-check"><input type="checkbox" name="oauth_enabled" value="1" <?php checked( ! empty( $settings['oauth_enabled'] ) ); ?> /> <?php esc_html_e( 'Self-Hosted OAuth 2.1 + PKCE (S256) Server', 'praisonai-mcp' ); ?></label>
 							<label class="pmcp-check"><input type="checkbox" name="oauth_allow_dcr" value="1" <?php checked( ! empty( $settings['oauth_allow_dcr'] ) ); ?> /> <?php esc_html_e( 'Allow Dynamic Client Registration (RFC 7591)', 'praisonai-mcp' ); ?></label>
-							<label class="pmcp-check"><input type="checkbox" name="oauth_allow_cimd" value="1" <?php checked( ! empty( $settings['oauth_allow_cimd'] ) ); ?> /> <?php esc_html_e( 'Allow Client ID Metadata Documents (CIMD)', 'praisonai-mcp' ); ?></label>
+							<label class="pmcp-check"><input type="checkbox" name="oauth_allow_cimd" value="1" <?php checked( ! empty( $settings['oauth_allow_cimd'] ) ); ?> /> <?php esc_html_e( 'Allow Client ID Metadata Documents (CIMD) — off by default; fetches external JSON only after an administrator is signed in', 'praisonai-mcp' ); ?></label>
+							<label class="pmcp-check"><input type="checkbox" name="remote_admin_tools_enabled" value="1" <?php checked( ! empty( $settings['remote_admin_tools_enabled'] ) ); ?> /> <?php esc_html_e( 'Allow remote site administration tools (plugin toggle, user roles, governed REST writes, etc.) — off by default', 'praisonai-mcp' ); ?></label>
 							<label class="pmcp-check"><input type="checkbox" name="allow_pat" value="1" <?php checked( ! empty( $settings['allow_pat'] ) ); ?> /> <?php esc_html_e( 'Allow Scoped Personal Access Tokens (PAT)', 'praisonai-mcp' ); ?></label>
 							<label class="pmcp-check"><input type="checkbox" name="allow_app_passwords" value="1" <?php checked( ! empty( $settings['allow_app_passwords'] ) ); ?> /> <?php esc_html_e( 'Allow WordPress Application Passwords fallback', 'praisonai-mcp' ); ?></label>
-							<label class="pmcp-check"><input type="checkbox" name="abilities_bridge_enabled" value="1" <?php checked( ! empty( $settings['abilities_bridge_enabled'] ) ); ?> /> <?php esc_html_e( 'Bridge WordPress 6.9+ Core Abilities API', 'praisonai-mcp' ); ?></label>
+							<label class="pmcp-check"><input type="checkbox" name="abilities_bridge_enabled" value="1" <?php checked( ! empty( $settings['abilities_bridge_enabled'] ) ); ?> /> <?php esc_html_e( 'Import WordPress 6.9+ Abilities into MCP tools', 'praisonai-mcp' ); ?></label>
+							<label class="pmcp-check"><input type="checkbox" name="abilities_bridge_export_enabled" value="1" <?php checked( ! empty( $settings['abilities_bridge_export_enabled'] ) ); ?> /> <?php esc_html_e( 'Export MCP tools into WordPress Abilities API (off by default)', 'praisonai-mcp' ); ?></label>
 							<label class="pmcp-check"><input type="checkbox" name="auto_flush_cache" value="1" <?php checked( ! empty( $settings['auto_flush_cache'] ) ); ?> /> <?php esc_html_e( 'Auto-flush page & object caches after AI edits', 'praisonai-mcp' ); ?></label>
 						</section>
 
@@ -625,7 +627,17 @@ $scope_presets = array(
 									<tr>
 										<th scope="row"><code><?php echo esc_html( $a['tool_name'] ); ?></code></th>
 										<td><?php echo esc_html( $a['client_id'] . ' (#' . $a['user_id'] . ')' ); ?></td>
-										<td><code><?php echo esc_html( substr( (string) $a['arguments_json'], 0, 140 ) ); ?></code></td>
+										<td>
+											<?php
+											$hitl_args = json_decode( (string) $a['arguments_json'], true ) ?: array();
+											unset( $hitl_args['_pmcp_auth_scopes'] );
+											$hitl_json = wp_json_encode( $hitl_args, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT );
+											?>
+											<details class="pmcp-approval-args">
+												<summary><?php esc_html_e( 'View full arguments', 'praisonai-mcp' ); ?></summary>
+												<pre class="pmcp-code-block"><code><?php echo esc_html( (string) $hitl_json ); ?></code></pre>
+											</details>
+										</td>
 										<td><span class="pmcp-pill"><?php echo esc_html( strtoupper( $a['status'] ) ); ?></span></td>
 										<td>
 											<?php if ( 'pending' === $a['status'] ) : ?>

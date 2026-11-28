@@ -390,6 +390,16 @@ class Tools_Core_Content implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_create_post( $args ) {
+		$post_type = sanitize_key( $args['post_type'] ?? 'post' );
+		$pto       = get_post_type_object( $post_type );
+		if ( ! $pto ) {
+			return new \WP_Error( 'invalid_post_type', __( 'Unknown post type.', 'praisonai-mcp' ) );
+		}
+		$create_cap = $pto->cap->create_posts ?? 'edit_posts';
+		if ( ! current_user_can( $create_cap ) && ! current_user_can( $pto->cap->edit_posts ?? 'edit_posts' ) ) {
+			return new \WP_Error( 'forbidden', __( 'You do not have permission to create this post type.', 'praisonai-mcp' ) );
+		}
+
 		$settings = Security::get_settings();
 		$status   = sanitize_key( $args['status'] ?? 'draft' );
 		if ( ! empty( $settings['drafts_only_mode'] ) ) {
@@ -402,7 +412,7 @@ class Tools_Core_Content implements Tool_Provider {
 			'post_title'   => sanitize_text_field( (string) ( $args['title'] ?? '' ) ),
 			'post_content' => wp_kses_post( (string) ( $args['content'] ?? '' ) ),
 			'post_excerpt' => sanitize_textarea_field( (string) ( $args['excerpt'] ?? '' ) ),
-			'post_type'    => sanitize_key( $args['post_type'] ?? 'post' ),
+			'post_type'    => $post_type,
 			'post_status'  => $status,
 			'post_author'  => get_current_user_id(),
 		);
