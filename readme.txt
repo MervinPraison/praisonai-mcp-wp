@@ -4,7 +4,7 @@ Tags: mcp, model context protocol, ai, oauth, woocommerce
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.0.1
+Stable tag: 1.0.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -95,6 +95,10 @@ Yes. `praisonai-mcp` automatically detects and integrates natively with `aiseo` 
 
 == Changelog ==
 
+= 1.0.2 =
+* OAuth authorize flow defers CIMD client resolution until after WordPress login (no external fetch on unauthenticated authorize requests).
+* Security posture dashboard includes safe-defaults check for CIMD and remote admin opt-in settings.
+
 = 1.0.1 =
 * CIMD and remote site administration tools are now off by default; Abilities export is off by default.
 * HITL approvals re-check RBAC and show full tool arguments; confidential OAuth clients must authenticate on token refresh.
@@ -109,6 +113,9 @@ Yes. `praisonai-mcp` automatically detects and integrates natively with `aiseo` 
 * Added Core Content, Revisions, Block-by-Block Editor, Expiring Preview Links, Cache Flushing, Praison AI SEO & Praison SEO / Yoast / Rank Math / SEOPress, WooCommerce, Elementor, ACF, Forms, Governed REST Proxy, Safe Dev Diagnostics, and WordPress 6.9+ Abilities API Bridge.
 
 == Upgrade Notice ==
+
+= 1.0.2 =
+OAuth authorize requests no longer resolve CIMD metadata before login.
 
 = 1.0.1 =
 Hardening for WordPress.org review: safer defaults for CIMD, remote admin tools, and Abilities export.

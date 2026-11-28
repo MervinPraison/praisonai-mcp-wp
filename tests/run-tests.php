@@ -18,6 +18,7 @@ use PraisonAI_MCP\RBAC;
 use PraisonAI_MCP\Security;
 use PraisonAI_MCP\Snapshots;
 use PraisonAI_MCP\Tools\Tools_Core_Content;
+use PraisonAI_MCP\Tools\Tools_Site_Admin;
 
 $passed = 0;
 $failed = 0;
@@ -80,6 +81,21 @@ pmcp_assert( ! empty( $prm['resource'] ) && ! empty( $prm['authorization_servers
 $asm = OAuth_Server::get_authorization_server_metadata();
 pmcp_assert( in_array( 'S256', $asm['code_challenge_methods_supported'], true ), 'RFC 8414 Metadata enforces PKCE S256' );
 pmcp_assert( empty( $asm['client_id_metadata_document_supported'] ), 'CIMD is off by default in server metadata' );
+
+$settings_cimd            = Security::get_settings();
+$settings_cimd['oauth_allow_cimd'] = true;
+update_option( 'praisonai_mcp_settings', $settings_cimd );
+$wp_logout                        = $GLOBALS['pmcp_test_current_uid'];
+$GLOBALS['pmcp_test_current_uid'] = 0;
+$cimd_gate                        = OAuth_Server::resolve_client( 'https://oauth.example.test/client-metadata.json' );
+pmcp_assert( is_wp_error( $cimd_gate ) && 'login_required' === $cimd_gate->get_error_code(), 'CIMD client resolution blocked until WordPress user is authenticated' );
+$GLOBALS['pmcp_test_current_uid'] = $wp_logout;
+$settings_cimd['oauth_allow_cimd'] = false;
+update_option( 'praisonai_mcp_settings', $settings_cimd );
+
+$site_admin = new Tools_Site_Admin();
+$opt_block  = $site_admin->tool_update_site_option( array( 'option_name' => 'default_role', 'value' => 'administrator' ) );
+pmcp_assert( is_wp_error( $opt_block ), 'update_site_option rejects non-allowlisted keys such as default_role' );
 
 $verifier  = str_repeat( 'a', 48 );
 $challenge = rtrim( strtr( base64_encode( hash( 'sha256', $verifier, true ) ), '+/', '-_' ), '=' );
@@ -323,7 +339,7 @@ $GLOBALS['pmcp_test_tables']['wp_praisonai_mcp_audit_logs'][ $first_log_id ]['st
 
 // Security Posture Score.
 $posture = Security::get_security_posture();
-pmcp_assert( 100 === (int) $posture['score'] && 'A+' === $posture['grade'], 'Default security posture achieves 100/100 (Grade A+)' );
+pmcp_assert( 100 === (int) $posture['score'] && 'A+' === $posture['grade'], 'Default security posture achieves 100/100 (Grade A+) with safe-defaults check' );
 
 // Brute-force lockout.
 for ( $i = 0; $i < 10; $i++ ) {

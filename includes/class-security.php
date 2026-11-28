@@ -211,8 +211,15 @@ class Security {
 				'id'     => 'audit_chain',
 				'label'  => __( 'Tamper-Evident Cryptographic Audit Chain', 'praisonai-mcp' ),
 				'passed' => ! empty( $settings['audit_log_enabled'] ) && ! empty( $chain['valid'] ),
-				'weight' => 10,
+				'weight' => 5,
 				'tip'    => __( 'HMAC-SHA256 hash chain verifies no audit entries were modified or deleted.', 'praisonai-mcp' ),
+			),
+			array(
+				'id'     => 'safe_defaults',
+				'label'  => __( 'Safe Defaults (CIMD & Remote Admin Off)', 'praisonai-mcp' ),
+				'passed' => empty( $settings['oauth_allow_cimd'] ) && empty( $settings['remote_admin_tools_enabled'] ),
+				'weight' => 5,
+				'tip'    => __( 'Keeps optional CIMD fetches and remote site administration tools disabled unless you opt in.', 'praisonai-mcp' ),
 			),
 		);
 

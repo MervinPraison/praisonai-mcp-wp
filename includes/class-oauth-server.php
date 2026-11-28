@@ -583,6 +583,30 @@ class OAuth_Server {
 			'resource'              => esc_url_raw( (string) $request->get_param( 'resource' ) ),
 		);
 
+		$pkce = self::validate_authorize_pkce( $params );
+		if ( is_wp_error( $pkce ) ) {
+			return Security::apply_security_headers(
+				new \WP_REST_Response(
+					array(
+						'error'             => 'invalid_request',
+						'error_description' => $pkce->get_error_message(),
+					),
+					400
+				)
+			);
+		}
+
+		$consent_url = add_query_arg(
+			array_merge( array( 'page' => 'praisonai-mcp-oauth-consent' ), $params ),
+			admin_url( 'admin.php' )
+		);
+
+		// Defer CIMD client resolution (and any external fetch) until after WordPress login.
+		if ( ! is_user_logged_in() ) {
+			wp_safe_redirect( wp_login_url( $consent_url ) );
+			exit;
+		}
+
 		$validation = self::validate_authorize_params( $params );
 		if ( is_wp_error( $validation ) ) {
 			return Security::apply_security_headers(
@@ -596,17 +620,24 @@ class OAuth_Server {
 			);
 		}
 
-		$consent_url = add_query_arg(
-			array_merge( array( 'page' => 'praisonai-mcp-oauth-consent' ), $params ),
-			admin_url( 'admin.php' )
-		);
-
-		if ( ! is_user_logged_in() ) {
-			$consent_url = wp_login_url( $consent_url );
-		}
-
 		wp_safe_redirect( $consent_url );
 		exit;
+	}
+
+	/**
+	 * Validate PKCE / response_type only (no client resolution).
+	 *
+	 * @param array $params Request parameters.
+	 * @return true|\WP_Error
+	 */
+	public static function validate_authorize_pkce( $params ) {
+		if ( 'code' !== ( $params['response_type'] ?? '' ) ) {
+			return new \WP_Error( 'unsupported_response_type', __( 'Only response_type=code is supported.', 'praisonai-mcp' ) );
+		}
+		if ( 'S256' !== ( $params['code_challenge_method'] ?? '' ) || empty( $params['code_challenge'] ) ) {
+			return new \WP_Error( 'invalid_request', __( 'OAuth 2.1 requires PKCE with code_challenge_method=S256.', 'praisonai-mcp' ) );
+		}
+		return true;
 	}
 
 	/**
@@ -616,11 +647,9 @@ class OAuth_Server {
 	 * @return array|\WP_Error Resolved client record or WP_Error.
 	 */
 	public static function validate_authorize_params( $params ) {
-		if ( 'code' !== ( $params['response_type'] ?? '' ) ) {
-			return new \WP_Error( 'unsupported_response_type', __( 'Only response_type=code is supported.', 'praisonai-mcp' ) );
-		}
-		if ( 'S256' !== ( $params['code_challenge_method'] ?? '' ) || empty( $params['code_challenge'] ) ) {
-			return new \WP_Error( 'invalid_request', __( 'OAuth 2.1 requires PKCE with code_challenge_method=S256.', 'praisonai-mcp' ) );
+		$pkce = self::validate_authorize_pkce( $params );
+		if ( is_wp_error( $pkce ) ) {
+			return $pkce;
 		}
 
 		$client = self::resolve_client( $params['client_id'] ?? '' );
