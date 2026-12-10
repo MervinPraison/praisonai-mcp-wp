@@ -4,7 +4,7 @@ Tags: mcp, model context protocol, ai, oauth, woocommerce
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.0.5
+Stable tag: 1.0.6
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -98,6 +98,10 @@ Yes. `praisonai-mcp` automatically detects and integrates natively with `aiseo` 
 
 == Changelog ==
 
+= 1.0.6 =
+* **Zero `__return_true` REST Routes**: Replaced `'__return_true'` callbacks on all 6 OAuth 2.1 discovery, authorization, registration, token, and revocation REST routes with dedicated `permission_callback` methods (`check_oauth_public_permissions()` and `check_dcr_permissions()`) enforcing server enabled state, OAuth 2.1 toggle, DCR toggle, and IP access rules before route handlers run.
+* **Upload Staging & Documentation Polish**: Guaranteed temporary media file cleanup in `upload_media_from_url()` even on staging errors or exceptions, and aligned `README.md` and code comments with MCP `2025-11-25` Streamable HTTP transport.
+
 = 1.0.5 =
 * **MCP `2025-11-25` Streamable HTTP & OAuth 2.1 Conformance**: Added `2025-11-25` protocol support alongside `2025-06-18`, enforced `405 Method Not Allowed` on `GET /mcp`, returned 0-byte `202`/`204` responses for JSON-RPC notifications, validated `MCP-Protocol-Version` headers, added RFC 7591 `client_secret_expires_at` on confidential DCR responses, enforced RFC 8707 `resource` indicator validation, and emitted `403` `WWW-Authenticate` `insufficient_scope` step-up headers when a valid token lacks required tool scopes.
 * **Security, Parsing & Scope Hardening**: Added a pre-auth JSON payload size DoS guard before body parsing, enforced strict scalar and integer argument parsing across all MCP tools, added a `comment_type` guard on `moderate_comment`, matched OAuth consent screen scopes against each client's intersected `allowed_scopes`, and hardened UTC-safe expiry comparisons across tokens, approvals, and snapshots.
@@ -134,6 +138,9 @@ Yes. `praisonai-mcp` automatically detects and integrates natively with `aiseo` 
 * Added Core Content, Revisions, Block-by-Block Editor, Expiring Preview Links, Cache Flushing, Praison AI SEO & Praison SEO / Yoast / Rank Math / SEOPress, WooCommerce, Elementor, ACF, Forms, Governed REST Proxy, Safe Dev Diagnostics, and WordPress 6.9+ Abilities API Bridge.
 
 == Upgrade Notice ==
+
+= 1.0.6 =
+Replaced all remaining __return_true OAuth REST route callbacks with dedicated permission_callback checks (server enabled, OAuth/DCR toggles, IP rules) and guaranteed temporary file cleanup on media upload errors.
 
 = 1.0.5 =
 MCP 2025-11-25 Streamable HTTP & OAuth 2.1 conformance (RFC 7591/8707/step-up 403), pre-auth JSON DoS guard, strict tool argument validation, native AIOSEO meta support, force-delete snapshot restore, Multisite wpmu_drop_tables cleanup, and UTC-safe expiry checks.

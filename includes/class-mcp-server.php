@@ -1,6 +1,6 @@
 <?php
 /**
- * Core Model Context Protocol (MCP) JSON-RPC 2.0 Server & Streamable HTTP / SSE Transport.
+ * Core Model Context Protocol (MCP) JSON-RPC 2.0 Server & Streamable HTTP Transport.
  *
  * @package PraisonAI_MCP
  */
@@ -682,7 +682,7 @@ class MCP_Server {
 	}
 
 	/**
-	 * Handle incoming Streamable HTTP / SSE requests on /wp-json/praisonai-mcp/v1/mcp.
+	 * Handle incoming Streamable HTTP requests on /wp-json/praisonai-mcp/v1/mcp.
 	 *
 	 * @param \WP_REST_Request $request Incoming REST request.
 	 * @return \WP_REST_Response

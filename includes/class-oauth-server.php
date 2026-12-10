@@ -276,6 +276,37 @@ class OAuth_Server {
 	}
 
 	/**
+	 * REST permission callback for public OAuth 2.1 discovery, authorization, token, and revocation endpoints.
+	 * Enforces server enabled state, OAuth 2.1 toggle, and IP allow/deny rules before handler execution.
+	 *
+	 * @return true|\WP_Error
+	 */
+	public function check_oauth_public_permissions() {
+		return self::check_oauth_endpoint_access( true );
+	}
+
+	/**
+	 * REST permission callback for RFC 7591 Dynamic Client Registration (DCR).
+	 *
+	 * @return true|\WP_Error
+	 */
+	public function check_dcr_permissions() {
+		$access = self::check_oauth_endpoint_access( true );
+		if ( is_wp_error( $access ) ) {
+			return $access;
+		}
+		$settings = Security::get_settings();
+		if ( empty( $settings['oauth_allow_dcr'] ) ) {
+			return new \WP_Error(
+				'registration_disabled',
+				__( 'Dynamic Client Registration is disabled.', 'praisonai-mcp' ),
+				array( 'status' => 403 )
+			);
+		}
+		return true;
+	}
+
+	/**
 	 * Register REST routes for OAuth 2.1 server.
 	 */
 	public function register_routes() {
@@ -285,7 +316,7 @@ class OAuth_Server {
 			array(
 				'methods'             => 'GET',
 				'callback'            => array( $this, 'rest_protected_resource' ),
-				'permission_callback' => '__return_true',
+				'permission_callback' => array( $this, 'check_oauth_public_permissions' ),
 			)
 		);
 
@@ -295,7 +326,7 @@ class OAuth_Server {
 			array(
 				'methods'             => 'GET',
 				'callback'            => array( $this, 'rest_authorization_server' ),
-				'permission_callback' => '__return_true',
+				'permission_callback' => array( $this, 'check_oauth_public_permissions' ),
 			)
 		);
 
@@ -305,7 +336,7 @@ class OAuth_Server {
 			array(
 				'methods'             => 'POST',
 				'callback'            => array( $this, 'rest_dynamic_register' ),
-				'permission_callback' => '__return_true',
+				'permission_callback' => array( $this, 'check_dcr_permissions' ),
 			)
 		);
 
@@ -315,7 +346,7 @@ class OAuth_Server {
 			array(
 				'methods'             => 'GET',
 				'callback'            => array( $this, 'rest_authorize_redirect' ),
-				'permission_callback' => '__return_true',
+				'permission_callback' => array( $this, 'check_oauth_public_permissions' ),
 			)
 		);
 
@@ -325,7 +356,7 @@ class OAuth_Server {
 			array(
 				'methods'             => 'POST',
 				'callback'            => array( $this, 'rest_token' ),
-				'permission_callback' => '__return_true',
+				'permission_callback' => array( $this, 'check_oauth_public_permissions' ),
 			)
 		);
 
@@ -335,7 +366,7 @@ class OAuth_Server {
 			array(
 				'methods'             => 'POST',
 				'callback'            => array( $this, 'rest_revoke' ),
-				'permission_callback' => '__return_true',
+				'permission_callback' => array( $this, 'check_oauth_public_permissions' ),
 			)
 		);
 	}

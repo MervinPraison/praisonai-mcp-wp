@@ -1774,6 +1774,40 @@ pmcp_assert(
 	'v1.0.5: praisonai_mcp_wpmu_drop_tables() preserves existing tables and appends all 5 custom tables'
 );
 
+// 21v. v1.0.6: Zero __return_true REST permission callbacks anywhere in shipping PHP & OAuth route permission callbacks enforce toggles.
+$oauth_inst = new OAuth_Server();
+pmcp_assert( true === $oauth_inst->check_oauth_public_permissions(), 'v1.0.6: check_oauth_public_permissions() allows enabled OAuth endpoints' );
+pmcp_assert( true === $oauth_inst->check_dcr_permissions(), 'v1.0.6: check_dcr_permissions() allows enabled DCR endpoint' );
+$s_106 = Security::get_settings();
+$s_106['oauth_allow_dcr'] = false;
+update_option( 'praisonai_mcp_settings', $s_106 );
+$dcr_perm_off = $oauth_inst->check_dcr_permissions();
+pmcp_assert( is_wp_error( $dcr_perm_off ) && 'registration_disabled' === $dcr_perm_off->get_error_code(), 'v1.0.6: check_dcr_permissions() blocks DCR at permission_callback when disabled' );
+$s_106['oauth_enabled'] = false;
+update_option( 'praisonai_mcp_settings', $s_106 );
+$oauth_perm_off = $oauth_inst->check_oauth_public_permissions();
+pmcp_assert( is_wp_error( $oauth_perm_off ) && 'oauth_disabled' === $oauth_perm_off->get_error_code(), 'v1.0.6: check_oauth_public_permissions() blocks OAuth routes at permission_callback when disabled' );
+$s_106['oauth_enabled']   = true;
+$s_106['oauth_allow_dcr'] = true;
+update_option( 'praisonai_mcp_settings', $s_106 );
+
+$return_true_hits = array();
+$php_it           = new RecursiveIteratorIterator( new RecursiveDirectoryIterator( dirname( __DIR__ ) ) );
+foreach ( $php_it as $fi ) {
+	if ( ! $fi->isFile() || 'php' !== $fi->getExtension() ) {
+		continue;
+	}
+	$rel = str_replace( dirname( __DIR__ ) . '/', '', $fi->getPathname() );
+	if ( 0 === strpos( $rel, 'tests/' ) || 0 === strpos( $rel, 'dist/' ) ) {
+		continue;
+	}
+	$src = (string) file_get_contents( $fi->getPathname() );
+	if ( false !== strpos( $src, '__return_true' ) ) {
+		$return_true_hits[] = $rel;
+	}
+}
+pmcp_assert( empty( $return_true_hits ), 'v1.0.6: Zero __return_true callbacks exist anywhere in shipping PHP files' );
+
 OAuth_Server::revoke_token_by_id( $v105_pat['id'] );
 OAuth_Server::revoke_token_by_id( $v105_ro['id'] );
 unset( $_SERVER['REMOTE_ADDR'] );

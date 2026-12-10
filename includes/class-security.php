@@ -651,7 +651,7 @@ class Security {
 	}
 
 	/**
-	 * Emit raw HTTP security, rate-limit, and validated CORS headers (for SSE & well-known early handlers).
+	 * Emit raw HTTP security, rate-limit, and validated CORS headers (for well-known early handlers).
 	 *
 	 * @param array  $rate_info     Optional rate limit metadata.
 	 * @param string $cache_control Cache-Control header value.

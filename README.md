@@ -15,7 +15,7 @@ Turns any WordPress site into a zero-trust, enterprise-governed MCP server for *
 
 ## Key Features (All 100% Free)
 
-- **Full MCP Protocol (`2025-06-18` / `2025-03-26` / `2024-11-05`)**: Streamable HTTP (`/wp-json/praisonai-mcp/v1/mcp`), SSE compatibility, WP-CLI STDIO (`wp praisonai-mcp serve`), Tools, Resources, Resource Templates, and Prompts.
+- **Full MCP Protocol (`2025-11-25` / `2025-06-18` / `2025-03-26` / `2024-11-05`)**: Streamable HTTP (`/wp-json/praisonai-mcp/v1/mcp`), WP-CLI STDIO (`wp praisonai-mcp serve`), Tools, Resources, Resource Templates, and Prompts.
 - **Self-Hosted OAuth 2.1 Server**: Mandatory PKCE (`S256`), RFC 9728 Protected Resource Metadata, RFC 8414 Authorization Server Metadata, RFC 7591 Dynamic Client Registration (DCR), Client ID Metadata Documents (CIMD, optional, off by default), RFC 8707 Resource Indicators, RFC 7009 Revocation, Scoped Personal Access Tokens (PATs), and AI Agent Registry.
 - **Enterprise Governance**:
   - Granular Per-Tool & Per-Role RBAC + WordPress core capability enforcement + Read-Only Safe Mode.

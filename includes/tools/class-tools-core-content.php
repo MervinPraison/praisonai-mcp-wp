@@ -1191,6 +1191,9 @@ class Tools_Core_Content implements Tool_Provider {
 
 		$tmp_file = wp_tempnam( 'pmcp_upload' );
 		if ( ! $tmp_file || false === file_put_contents( $tmp_file, $body ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+			if ( $tmp_file && file_exists( $tmp_file ) ) {
+				wp_delete_file( $tmp_file );
+			}
 			return new \WP_Error( 'tmp_failed', __( 'Could not stage temporary upload.', 'praisonai-mcp' ) );
 		}
 
@@ -1213,6 +1216,7 @@ class Tools_Core_Content implements Tool_Provider {
 			return $allowed_mimes;
 		};
 		add_filter( 'upload_mimes', $mime_filter, PHP_INT_MAX );
+		$attachment_id = null;
 		try {
 			$attachment_id = media_handle_sideload(
 				$file_array,
@@ -1222,10 +1226,12 @@ class Tools_Core_Content implements Tool_Provider {
 			);
 		} finally {
 			remove_filter( 'upload_mimes', $mime_filter, PHP_INT_MAX );
+			if ( ( null === $attachment_id || is_wp_error( $attachment_id ) ) && file_exists( $tmp_file ) ) {
+				wp_delete_file( $tmp_file );
+			}
 		}
 
 		if ( is_wp_error( $attachment_id ) ) {
-			wp_delete_file( $tmp_file );
 			return $attachment_id;
 		}
 
