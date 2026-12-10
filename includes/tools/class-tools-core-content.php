@@ -359,7 +359,7 @@ class Tools_Core_Content implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_list_posts( $args ) {
-		$post_type = sanitize_key( (string) ( $args['post_type'] ?? 'post' ) );
+		$post_type = sanitize_key( Security::string_arg( $args['post_type'] ?? 'post', '' ) );
 		if ( self::is_blocked_post_type( $post_type ) ) {
 			return new \WP_Error( 'invalid_post_type', __( 'This post type is not accessible via list_posts.', 'praisonai-mcp' ) );
 		}
@@ -374,13 +374,13 @@ class Tools_Core_Content implements Tool_Provider {
 		}
 
 		$allowed_statuses = array( 'any', 'publish', 'draft', 'pending', 'private', 'future' );
-		$status           = sanitize_key( (string) ( $args['post_status'] ?? 'any' ) );
+		$status           = sanitize_key( Security::string_arg( $args['post_status'] ?? 'any', '' ) );
 		if ( ! in_array( $status, $allowed_statuses, true ) ) {
 			return new \WP_Error( 'invalid_status', __( 'Unsupported post_status filter.', 'praisonai-mcp' ) );
 		}
 
-		$per_page = min( 100, max( 1, absint( $args['per_page'] ?? 20 ) ) );
-		$page     = max( 1, absint( $args['page'] ?? 1 ) );
+		$per_page = Security::bounded_int( $args['per_page'] ?? 20, 20, 1, 100 );
+		$page     = Security::bounded_int( $args['page'] ?? 1, 1, 1, PHP_INT_MAX );
 
 		// Users without this post type's edit capability can only query published posts.
 		if ( ! current_user_can( $edit_cap ) ) {
@@ -392,7 +392,7 @@ class Tools_Core_Content implements Tool_Provider {
 			'post_status'    => $status,
 			'posts_per_page' => $per_page,
 			'paged'          => $page,
-			's'              => sanitize_text_field( (string) ( $args['search'] ?? '' ) ),
+			's'              => sanitize_text_field( Security::string_arg( $args['search'] ?? '' ) ),
 		);
 
 		$posts = get_posts( $query_args );
@@ -427,8 +427,11 @@ class Tools_Core_Content implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_get_post( $args ) {
-		$post_id = absint( $args['post_id'] ?? 0 );
-		$post    = $post_id ? get_post( $post_id ) : null;
+		$post_id = Security::strict_int( $args['post_id'] ?? null );
+		if ( null === $post_id || $post_id < 1 ) {
+			return new \WP_Error( 'invalid_param', __( 'post_id must be a positive integer.', 'praisonai-mcp' ) );
+		}
+		$post = get_post( $post_id );
 		if ( ! $post ) {
 			return new \WP_Error( 'not_found', __( 'Post not found.', 'praisonai-mcp' ) );
 		}
@@ -461,7 +464,7 @@ class Tools_Core_Content implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_create_post( $args ) {
-		$post_type = sanitize_key( (string) ( $args['post_type'] ?? 'post' ) );
+		$post_type = sanitize_key( Security::string_arg( $args['post_type'] ?? 'post', '' ) );
 		if ( self::is_blocked_post_type( $post_type ) ) {
 			return new \WP_Error( 'invalid_post_type', __( 'Creating this internal post type is not permitted.', 'praisonai-mcp' ) );
 		}
@@ -479,7 +482,7 @@ class Tools_Core_Content implements Tool_Provider {
 		}
 
 		$allowed_statuses = array( 'draft', 'pending', 'publish', 'private', 'future' );
-		$status           = sanitize_key( (string) ( $args['status'] ?? 'draft' ) );
+		$status           = sanitize_key( Security::string_arg( $args['status'] ?? 'draft', '' ) );
 		if ( ! in_array( $status, $allowed_statuses, true ) ) {
 			return new \WP_Error( 'invalid_status', __( 'Invalid post status.', 'praisonai-mcp' ) );
 		}
@@ -493,18 +496,28 @@ class Tools_Core_Content implements Tool_Provider {
 		}
 
 		$post_data = array(
-			'post_title'   => wp_slash( sanitize_text_field( (string) ( $args['title'] ?? '' ) ) ),
-			'post_content' => wp_slash( wp_kses_post( (string) ( $args['content'] ?? '' ) ) ),
-			'post_excerpt' => wp_slash( sanitize_textarea_field( (string) ( $args['excerpt'] ?? '' ) ) ),
+			'post_title'   => wp_slash( sanitize_text_field( Security::string_arg( $args['title'] ?? '' ) ) ),
+			'post_content' => wp_slash( wp_kses_post( Security::string_arg( $args['content'] ?? '' ) ) ),
+			'post_excerpt' => wp_slash( sanitize_textarea_field( Security::string_arg( $args['excerpt'] ?? '' ) ) ),
 			'post_type'    => $post_type,
 			'post_status'  => $status,
 			'post_author'  => get_current_user_id(),
 		);
-		if ( ! empty( $args['slug'] ) ) {
-			$post_data['post_name'] = sanitize_title( (string) $args['slug'] );
+		$slug = Security::string_arg( $args['slug'] ?? '' );
+		if ( '' !== $slug ) {
+			$post_data['post_name'] = sanitize_title( $slug );
 		}
 		if ( ! empty( $args['categories'] ) && is_array( $args['categories'] ) ) {
-			$post_data['post_category'] = array_map( 'absint', $args['categories'] );
+			$cat_ids = array();
+			foreach ( $args['categories'] as $cat_raw ) {
+				$cat_id = Security::strict_int( $cat_raw );
+				if ( null !== $cat_id && $cat_id >= 1 ) {
+					$cat_ids[] = $cat_id;
+				}
+			}
+			if ( ! empty( $cat_ids ) ) {
+				$post_data['post_category'] = $cat_ids;
+			}
 		}
 
 		$post_id = wp_insert_post( $post_data, true );
@@ -513,7 +526,16 @@ class Tools_Core_Content implements Tool_Provider {
 		}
 
 		if ( ! empty( $args['tags'] ) && is_array( $args['tags'] ) && is_object_in_taxonomy( $post_type, 'post_tag' ) ) {
-			wp_set_post_tags( $post_id, array_map( 'sanitize_text_field', $args['tags'] ) );
+			$clean_tags = array();
+			foreach ( $args['tags'] as $tag_raw ) {
+				$tag = sanitize_text_field( Security::string_arg( $tag_raw ) );
+				if ( '' !== $tag ) {
+					$clean_tags[] = $tag;
+				}
+			}
+			if ( ! empty( $clean_tags ) ) {
+				wp_set_post_tags( $post_id, $clean_tags );
+			}
 		}
 
 		Tools_Site_Admin::maybe_auto_flush_cache();
@@ -533,8 +555,11 @@ class Tools_Core_Content implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_update_post( $args ) {
-		$post_id = absint( $args['post_id'] ?? 0 );
-		$post    = $post_id ? get_post( $post_id ) : null;
+		$post_id = Security::strict_int( $args['post_id'] ?? null );
+		if ( null === $post_id || $post_id < 1 ) {
+			return new \WP_Error( 'invalid_param', __( 'post_id must be a positive integer.', 'praisonai-mcp' ) );
+		}
+		$post = get_post( $post_id );
 		if ( ! $post ) {
 			return new \WP_Error( 'not_found', __( 'Post not found.', 'praisonai-mcp' ) );
 		}
@@ -554,7 +579,7 @@ class Tools_Core_Content implements Tool_Provider {
 		if ( isset( $args['status'] ) ) {
 			$allowed_statuses = array( 'draft', 'pending', 'publish', 'private', 'future' );
 			$settings         = Security::get_settings();
-			$status           = sanitize_key( (string) $args['status'] );
+			$status           = sanitize_key( Security::string_arg( $args['status'] ) );
 			if ( ! in_array( $status, $allowed_statuses, true ) ) {
 				return new \WP_Error( 'invalid_status', __( 'Invalid post status.', 'praisonai-mcp' ) );
 			}
@@ -572,16 +597,16 @@ class Tools_Core_Content implements Tool_Provider {
 		$snapshot_id = Snapshots::capture_post( $post_id, 'update_post' );
 
 		if ( isset( $args['title'] ) ) {
-			$update['post_title'] = wp_slash( sanitize_text_field( (string) $args['title'] ) );
+			$update['post_title'] = wp_slash( sanitize_text_field( Security::string_arg( $args['title'] ) ) );
 		}
 		if ( isset( $args['content'] ) ) {
-			$update['post_content'] = wp_slash( wp_kses_post( (string) $args['content'] ) );
+			$update['post_content'] = wp_slash( wp_kses_post( Security::string_arg( $args['content'] ) ) );
 		}
 		if ( isset( $args['excerpt'] ) ) {
-			$update['post_excerpt'] = wp_slash( sanitize_textarea_field( (string) $args['excerpt'] ) );
+			$update['post_excerpt'] = wp_slash( sanitize_textarea_field( Security::string_arg( $args['excerpt'] ) ) );
 		}
 		if ( isset( $args['slug'] ) ) {
-			$update['post_name'] = sanitize_title( (string) $args['slug'] );
+			$update['post_name'] = sanitize_title( Security::string_arg( $args['slug'] ) );
 		}
 
 		$res = wp_update_post( $update, true );
@@ -606,8 +631,11 @@ class Tools_Core_Content implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_delete_post( $args ) {
-		$post_id = absint( $args['post_id'] ?? 0 );
-		$post    = $post_id ? get_post( $post_id ) : null;
+		$post_id = Security::strict_int( $args['post_id'] ?? null );
+		if ( null === $post_id || $post_id < 1 ) {
+			return new \WP_Error( 'invalid_param', __( 'post_id must be a positive integer.', 'praisonai-mcp' ) );
+		}
+		$post = get_post( $post_id );
 		if ( ! $post ) {
 			return new \WP_Error( 'not_found', __( 'Post not found.', 'praisonai-mcp' ) );
 		}
@@ -664,8 +692,11 @@ class Tools_Core_Content implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_create_preview_link( $args ) {
-		$post_id = absint( $args['post_id'] ?? 0 );
-		$post    = $post_id ? get_post( $post_id ) : null;
+		$post_id = Security::strict_int( $args['post_id'] ?? null );
+		if ( null === $post_id || $post_id < 1 ) {
+			return new \WP_Error( 'invalid_param', __( 'post_id must be a positive integer.', 'praisonai-mcp' ) );
+		}
+		$post = get_post( $post_id );
 		if ( ! $post ) {
 			return new \WP_Error( 'not_found', __( 'Post not found.', 'praisonai-mcp' ) );
 		}
@@ -680,7 +711,7 @@ class Tools_Core_Content implements Tool_Provider {
 			return new \WP_Error( 'preview_not_allowed', __( 'Preview links are only permitted for non-password-protected draft, pending, or scheduled viewable posts.', 'praisonai-mcp' ) );
 		}
 
-		$hours   = min( 168, max( 1, absint( $args['expires_hours'] ?? 24 ) ) );
+		$hours   = Security::bounded_int( $args['expires_hours'] ?? 24, 24, 1, 168 );
 		$expires = time() + ( $hours * HOUR_IN_SECONDS );
 		$sig     = self::sign_preview_token( $post_id, $expires );
 
@@ -741,9 +772,10 @@ class Tools_Core_Content implements Tool_Provider {
 			return $posts;
 		}
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Authenticated via HMAC-SHA256 signed expiring token.
-		$exp = isset( $_GET['praisonai_preview_exp'] ) ? absint( $_GET['praisonai_preview_exp'] ) : 0;
+		$exp_raw = ( isset( $_GET['praisonai_preview_exp'] ) && is_scalar( $_GET['praisonai_preview_exp'] ) ) ? Security::strict_int( sanitize_text_field( wp_unslash( $_GET['praisonai_preview_exp'] ) ) ) : null;
+		$exp     = ( null !== $exp_raw && $exp_raw > 0 ) ? $exp_raw : 0;
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended
-		$sig = isset( $_GET['praisonai_preview_sig'] ) ? sanitize_text_field( wp_unslash( $_GET['praisonai_preview_sig'] ) ) : '';
+		$sig = ( isset( $_GET['praisonai_preview_sig'] ) && is_scalar( $_GET['praisonai_preview_sig'] ) ) ? sanitize_text_field( wp_unslash( $_GET['praisonai_preview_sig'] ) ) : '';
 
 		if (
 			$exp
@@ -770,7 +802,7 @@ class Tools_Core_Content implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_list_terms( $args ) {
-		$taxonomy = sanitize_key( (string) ( $args['taxonomy'] ?? 'category' ) );
+		$taxonomy = sanitize_key( Security::string_arg( $args['taxonomy'] ?? 'category', '' ) );
 		$tax      = get_taxonomy( $taxonomy );
 		if ( ! $tax ) {
 			return new \WP_Error( 'invalid_taxonomy', __( 'Unknown taxonomy.', 'praisonai-mcp' ) );
@@ -787,8 +819,8 @@ class Tools_Core_Content implements Tool_Provider {
 			array(
 				'taxonomy'   => $taxonomy,
 				'hide_empty' => ! empty( $args['hide_empty'] ),
-				'search'     => sanitize_text_field( (string) ( $args['search'] ?? '' ) ),
-				'number'     => min( 100, max( 1, absint( $args['number'] ?? 50 ) ) ),
+				'search'     => sanitize_text_field( Security::string_arg( $args['search'] ?? '' ) ),
+				'number'     => Security::bounded_int( $args['number'] ?? 50, 50, 1, 100 ),
 			)
 		);
 		if ( is_wp_error( $terms ) ) {
@@ -813,7 +845,7 @@ class Tools_Core_Content implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_create_term( $args ) {
-		$taxonomy = sanitize_key( (string) ( $args['taxonomy'] ?? 'category' ) );
+		$taxonomy = sanitize_key( Security::string_arg( $args['taxonomy'] ?? 'category', '' ) );
 		$tax      = get_taxonomy( $taxonomy );
 		if ( ! $tax ) {
 			return new \WP_Error( 'invalid_taxonomy', __( 'Unknown taxonomy.', 'praisonai-mcp' ) );
@@ -823,13 +855,22 @@ class Tools_Core_Content implements Tool_Provider {
 			return new \WP_Error( 'forbidden', __( 'You do not have permission to create terms in this taxonomy.', 'praisonai-mcp' ) );
 		}
 
+		$parent = 0;
+		if ( isset( $args['parent'] ) ) {
+			$parsed_parent = Security::strict_int( $args['parent'] );
+			if ( null === $parsed_parent || $parsed_parent < 0 ) {
+				return new \WP_Error( 'invalid_param', __( 'parent must be a non-negative integer.', 'praisonai-mcp' ) );
+			}
+			$parent = $parsed_parent;
+		}
+
 		$res = wp_insert_term(
-			sanitize_text_field( (string) ( $args['name'] ?? '' ) ),
+			sanitize_text_field( Security::string_arg( $args['name'] ?? '' ) ),
 			$taxonomy,
 			array(
-				'slug'        => sanitize_title( (string) ( $args['slug'] ?? '' ) ),
-				'description' => sanitize_textarea_field( (string) ( $args['description'] ?? '' ) ),
-				'parent'      => absint( $args['parent'] ?? 0 ),
+				'slug'        => sanitize_title( Security::string_arg( $args['slug'] ?? '' ) ),
+				'description' => sanitize_textarea_field( Security::string_arg( $args['description'] ?? '' ) ),
+				'parent'      => $parent,
 			)
 		);
 		return is_wp_error( $res ) ? $res : array( 'term_id' => (int) $res['term_id'] );
@@ -842,8 +883,11 @@ class Tools_Core_Content implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_get_post_meta( $args ) {
-		$post_id = absint( $args['post_id'] ?? 0 );
-		$post    = $post_id ? get_post( $post_id ) : null;
+		$post_id = Security::strict_int( $args['post_id'] ?? null );
+		if ( null === $post_id || $post_id < 1 ) {
+			return new \WP_Error( 'invalid_param', __( 'post_id must be a positive integer.', 'praisonai-mcp' ) );
+		}
+		$post = get_post( $post_id );
 		if ( ! $post ) {
 			return new \WP_Error( 'not_found', __( 'Post not found.', 'praisonai-mcp' ) );
 		}
@@ -851,19 +895,24 @@ class Tools_Core_Content implements Tool_Provider {
 			return new \WP_Error( 'forbidden', __( 'Permission denied.', 'praisonai-mcp' ) );
 		}
 
-		if ( isset( $args['meta_key'] ) && '' !== (string) $args['meta_key'] ) {
-			$key = (string) $args['meta_key'];
-			if ( ! preg_match( '/^[a-zA-Z0-9][a-zA-Z0-9_\-]{0,190}$/', $key ) || is_protected_meta( $key, 'post' ) ) {
-				return new \WP_Error( 'protected_meta', __( 'Reading protected or invalid meta keys is blocked.', 'praisonai-mcp' ) );
+		if ( isset( $args['meta_key'] ) ) {
+			if ( ! is_scalar( $args['meta_key'] ) ) {
+				return new \WP_Error( 'invalid_param', __( 'meta_key must be a string.', 'praisonai-mcp' ) );
 			}
-			if ( ! current_user_can( 'edit_post_meta', $post_id, $key ) ) {
-				return new \WP_Error( 'forbidden', __( 'You do not have permission to read this meta key.', 'praisonai-mcp' ) );
+			$key = Security::string_arg( $args['meta_key'] );
+			if ( '' !== $key ) {
+				if ( ! preg_match( '/^[a-zA-Z0-9][a-zA-Z0-9_\-]{0,190}$/', $key ) || is_protected_meta( $key, 'post' ) ) {
+					return new \WP_Error( 'protected_meta', __( 'Reading protected or invalid meta keys is blocked.', 'praisonai-mcp' ) );
+				}
+				if ( ! current_user_can( 'edit_post_meta', $post_id, $key ) ) {
+					return new \WP_Error( 'forbidden', __( 'You do not have permission to read this meta key.', 'praisonai-mcp' ) );
+				}
+				return array(
+					'post_id'    => $post_id,
+					'meta_key'   => $key, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- JSON response field name.
+					'meta_value' => get_post_meta( $post_id, $key, true ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- JSON response field name.
+				);
 			}
-			return array(
-				'post_id'    => $post_id,
-				'meta_key'   => $key, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- JSON response field name.
-				'meta_value' => get_post_meta( $post_id, $key, true ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- JSON response field name.
-			);
 		}
 
 		$all_meta  = get_post_meta( $post_id );
@@ -887,9 +936,18 @@ class Tools_Core_Content implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_update_post_meta( $args ) {
-		$post_id  = absint( $args['post_id'] ?? 0 );
-		$post     = $post_id ? get_post( $post_id ) : null;
-		$meta_key = (string) ( $args['meta_key'] ?? '' );
+		$post_id = Security::strict_int( $args['post_id'] ?? null );
+		if ( null === $post_id || $post_id < 1 ) {
+			return new \WP_Error( 'invalid_param', __( 'post_id must be a positive integer.', 'praisonai-mcp' ) );
+		}
+		if ( isset( $args['meta_key'] ) && ! is_scalar( $args['meta_key'] ) ) {
+			return new \WP_Error( 'invalid_param', __( 'meta_key must be a string.', 'praisonai-mcp' ) );
+		}
+		if ( isset( $args['meta_value'] ) && ! is_scalar( $args['meta_value'] ) ) {
+			return new \WP_Error( 'invalid_param', __( 'meta_value must be a scalar value.', 'praisonai-mcp' ) );
+		}
+		$post     = get_post( $post_id );
+		$meta_key = Security::string_arg( $args['meta_key'] ?? '' );
 
 		if ( ! $post ) {
 			return new \WP_Error( 'not_found', __( 'Post not found.', 'praisonai-mcp' ) );
@@ -916,7 +974,7 @@ class Tools_Core_Content implements Tool_Provider {
 		}
 
 		$snapshot_id = Snapshots::capture_post( $post_id, 'update_post_meta' );
-		$meta_value  = sanitize_text_field( (string) ( $args['meta_value'] ?? '' ) );
+		$meta_value  = sanitize_text_field( Security::string_arg( $args['meta_value'] ?? '' ) );
 		update_post_meta( $post_id, wp_slash( $meta_key ), wp_slash( $meta_value ) );
 		Tools_Site_Admin::maybe_auto_flush_cache();
 
@@ -938,11 +996,12 @@ class Tools_Core_Content implements Tool_Provider {
 		$query_args = array(
 			'post_type'      => 'attachment',
 			'post_status'    => 'inherit',
-			'posts_per_page' => min( 100, max( 1, absint( $args['per_page'] ?? 20 ) ) ),
-			's'              => sanitize_text_field( (string) ( $args['search'] ?? '' ) ),
+			'posts_per_page' => Security::bounded_int( $args['per_page'] ?? 20, 20, 1, 100 ),
+			's'              => sanitize_text_field( Security::string_arg( $args['search'] ?? '' ) ),
 		);
-		if ( ! empty( $args['mime_type'] ) ) {
-			$query_args['post_mime_type'] = sanitize_mime_type( (string) $args['mime_type'] );
+		$mime_type = Security::string_arg( $args['mime_type'] ?? '' );
+		if ( '' !== $mime_type ) {
+			$query_args['post_mime_type'] = sanitize_mime_type( $mime_type );
 		}
 		$attachments = get_posts( $query_args );
 		$items       = array();
@@ -977,14 +1036,17 @@ class Tools_Core_Content implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_list_post_revisions( $args ) {
-		$post_id = absint( $args['post_id'] ?? 0 );
-		if ( ! $post_id || ! current_user_can( 'edit_post', $post_id ) ) {
+		$post_id = Security::strict_int( $args['post_id'] ?? null );
+		if ( null === $post_id || $post_id < 1 ) {
+			return new \WP_Error( 'invalid_param', __( 'post_id must be a positive integer.', 'praisonai-mcp' ) );
+		}
+		if ( ! current_user_can( 'edit_post', $post_id ) ) {
 			return new \WP_Error( 'forbidden', __( 'Permission denied or invalid post ID.', 'praisonai-mcp' ) );
 		}
 		if ( ! function_exists( 'wp_get_post_revisions' ) ) {
 			return array( 'post_id' => $post_id, 'revisions' => array() );
 		}
-		$limit     = min( 50, max( 1, absint( $args['limit'] ?? 10 ) ) );
+		$limit     = Security::bounded_int( $args['limit'] ?? 10, 10, 1, 50 );
 		$revisions = wp_get_post_revisions( $post_id, array( 'posts_per_page' => $limit ) );
 		$items     = array();
 		foreach ( $revisions as $rev ) {
@@ -1006,8 +1068,11 @@ class Tools_Core_Content implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_restore_post_revision( $args ) {
-		$rev_id = absint( $args['revision_id'] ?? 0 );
-		$rev    = function_exists( 'wp_get_post_revision' ) ? wp_get_post_revision( $rev_id ) : null;
+		$rev_id = Security::strict_int( $args['revision_id'] ?? null );
+		if ( null === $rev_id || $rev_id < 1 ) {
+			return new \WP_Error( 'invalid_param', __( 'revision_id must be a positive integer.', 'praisonai-mcp' ) );
+		}
+		$rev = function_exists( 'wp_get_post_revision' ) ? wp_get_post_revision( $rev_id ) : null;
 		if ( ! $rev ) {
 			return new \WP_Error( 'not_found', __( 'Revision not found.', 'praisonai-mcp' ) );
 		}
@@ -1041,7 +1106,14 @@ class Tools_Core_Content implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_upload_media_from_url( $args ) {
-		$post_parent = absint( $args['post_parent'] ?? 0 );
+		$post_parent = 0;
+		if ( isset( $args['post_parent'] ) ) {
+			$parsed_parent = Security::strict_int( $args['post_parent'] );
+			if ( null === $parsed_parent || $parsed_parent < 0 ) {
+				return new \WP_Error( 'invalid_param', __( 'post_parent must be a non-negative integer.', 'praisonai-mcp' ) );
+			}
+			$post_parent = $parsed_parent;
+		}
 		if ( $post_parent > 0 ) {
 			$parent_post = get_post( $post_parent );
 			if ( ! $parent_post || ! current_user_can( 'edit_post', $post_parent ) ) {
@@ -1049,7 +1121,7 @@ class Tools_Core_Content implements Tool_Provider {
 			}
 		}
 
-		$url = esc_url_raw( (string) ( $args['url'] ?? '' ), array( 'https' ) );
+		$url = esc_url_raw( Security::string_arg( $args['url'] ?? '' ), array( 'https' ) );
 
 		// Strict allowlist of safe media MIME types (no SVG/HTML/PHP/executables).
 		$allowed_mimes = array(
@@ -1145,7 +1217,7 @@ class Tools_Core_Content implements Tool_Provider {
 			$attachment_id = media_handle_sideload(
 				$file_array,
 				$post_parent,
-				sanitize_text_field( (string) ( $args['title'] ?? '' ) ),
+				sanitize_text_field( Security::string_arg( $args['title'] ?? '' ) ),
 				array()
 			);
 		} finally {
@@ -1157,8 +1229,9 @@ class Tools_Core_Content implements Tool_Provider {
 			return $attachment_id;
 		}
 
-		if ( ! empty( $args['alt_text'] ) ) {
-			update_post_meta( $attachment_id, '_wp_attachment_image_alt', wp_slash( sanitize_text_field( (string) $args['alt_text'] ) ) );
+		$alt_text = Security::string_arg( $args['alt_text'] ?? '' );
+		if ( '' !== $alt_text ) {
+			update_post_meta( $attachment_id, '_wp_attachment_image_alt', wp_slash( sanitize_text_field( $alt_text ) ) );
 		}
 
 		do_action( 'praisonai_mcp_media_uploaded', $attachment_id );

@@ -271,21 +271,23 @@ class Tools_WooCommerce implements Tool_Provider {
 	 */
 	public function tool_list_products( $args ) {
 		$allowed_statuses = array( 'publish', 'draft', 'pending', 'private', 'any' );
-		$status           = sanitize_key( (string) ( $args['status'] ?? 'publish' ) );
+		$status           = sanitize_key( Security::string_arg( $args['status'] ?? 'publish', 'publish' ) );
 		if ( ! in_array( $status, $allowed_statuses, true ) ) {
 			$status = 'publish';
 		}
 
 		$query = array(
 			'status' => $status,
-			'limit'  => min( 100, max( 1, absint( $args['limit'] ?? 20 ) ) ),
-			'page'   => max( 1, absint( $args['page'] ?? 1 ) ),
+			'limit'  => Security::bounded_int( $args['limit'] ?? 20, 20, 1, 100 ),
+			'page'   => Security::bounded_int( $args['page'] ?? 1, 1, 1, PHP_INT_MAX ),
 		);
-		if ( ! empty( $args['search'] ) ) {
-			$query['s'] = sanitize_text_field( (string) $args['search'] );
+		$search = Security::string_arg( $args['search'] ?? '' );
+		if ( '' !== $search ) {
+			$query['s'] = sanitize_text_field( $search );
 		}
-		if ( ! empty( $args['stock_status'] ) ) {
-			$query['stock_status'] = sanitize_key( (string) $args['stock_status'] );
+		$stock_status = Security::string_arg( $args['stock_status'] ?? '' );
+		if ( '' !== $stock_status ) {
+			$query['stock_status'] = sanitize_key( $stock_status );
 		}
 
 		$products = wc_get_products( $query );
@@ -317,9 +319,18 @@ class Tools_WooCommerce implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_get_product( $args ) {
-		$id = absint( $args['product_id'] ?? 0 );
-		if ( ! $id && ! empty( $args['sku'] ) && function_exists( 'wc_get_product_id_by_sku' ) ) {
-			$id = (int) wc_get_product_id_by_sku( sanitize_text_field( (string) $args['sku'] ) );
+		$id = 0;
+		if ( isset( $args['product_id'] ) ) {
+			$parsed_id = Security::strict_int( $args['product_id'] );
+			if ( null === $parsed_id || $parsed_id < 1 ) {
+				return new \WP_Error( 'invalid_param', __( 'product_id must be a positive integer.', 'praisonai-mcp' ) );
+			}
+			$id = $parsed_id;
+		} else {
+			$sku = sanitize_text_field( Security::string_arg( $args['sku'] ?? '' ) );
+			if ( '' !== $sku && function_exists( 'wc_get_product_id_by_sku' ) ) {
+				$id = (int) wc_get_product_id_by_sku( $sku );
+			}
 		}
 		$p = $id ? wc_get_product( $id ) : null;
 		if ( ! $p ) {
@@ -351,7 +362,7 @@ class Tools_WooCommerce implements Tool_Provider {
 	 */
 	public function tool_create_product( $args ) {
 		$allowed_statuses = array( 'draft', 'pending', 'publish' );
-		$status           = sanitize_key( (string) ( $args['status'] ?? 'draft' ) );
+		$status           = sanitize_key( Security::string_arg( $args['status'] ?? 'draft', '' ) );
 		if ( ! in_array( $status, $allowed_statuses, true ) ) {
 			return new \WP_Error( 'invalid_status', __( 'Invalid WooCommerce product status.', 'praisonai-mcp' ) );
 		}
@@ -359,31 +370,39 @@ class Tools_WooCommerce implements Tool_Provider {
 		$settings = Security::get_settings();
 		if ( ! empty( $settings['drafts_only_mode'] ) ) {
 			$status = 'draft';
-		} elseif ( 'draft' !== $status && ! current_user_can( 'publish_products' ) ) {
+		} elseif ( in_array( $status, array( 'publish', 'private', 'future' ), true ) && ! current_user_can( 'publish_products' ) ) {
 			return new \WP_Error( 'forbidden', __( 'You do not have permission to publish products.', 'praisonai-mcp' ) );
 		}
 
+		$stock_qty = null;
+		if ( isset( $args['stock_quantity'] ) ) {
+			$stock_qty = Security::strict_int( $args['stock_quantity'] );
+			if ( null === $stock_qty ) {
+				return new \WP_Error( 'invalid_param', __( 'stock_quantity must be an integer.', 'praisonai-mcp' ) );
+			}
+		}
+
 		$product = new \WC_Product_Simple();
-		$product->set_name( sanitize_text_field( (string) ( $args['name'] ?? '' ) ) );
+		$product->set_name( sanitize_text_field( Security::string_arg( $args['name'] ?? '' ) ) );
 		$product->set_status( $status );
 		if ( isset( $args['regular_price'] ) ) {
-			$product->set_regular_price( sanitize_text_field( (string) $args['regular_price'] ) );
+			$product->set_regular_price( sanitize_text_field( Security::string_arg( $args['regular_price'] ) ) );
 		}
 		if ( isset( $args['sale_price'] ) ) {
-			$product->set_sale_price( sanitize_text_field( (string) $args['sale_price'] ) );
+			$product->set_sale_price( sanitize_text_field( Security::string_arg( $args['sale_price'] ) ) );
 		}
 		if ( isset( $args['sku'] ) ) {
-			$product->set_sku( sanitize_text_field( (string) $args['sku'] ) );
+			$product->set_sku( sanitize_text_field( Security::string_arg( $args['sku'] ) ) );
 		}
 		if ( isset( $args['description'] ) ) {
-			$product->set_description( wp_kses_post( (string) $args['description'] ) );
+			$product->set_description( wp_kses_post( Security::string_arg( $args['description'] ) ) );
 		}
 		if ( isset( $args['short_description'] ) ) {
-			$product->set_short_description( wp_kses_post( (string) $args['short_description'] ) );
+			$product->set_short_description( wp_kses_post( Security::string_arg( $args['short_description'] ) ) );
 		}
-		if ( isset( $args['stock_quantity'] ) ) {
+		if ( null !== $stock_qty ) {
 			$product->set_manage_stock( true );
-			$product->set_stock_quantity( (int) $args['stock_quantity'] );
+			$product->set_stock_quantity( $stock_qty );
 		}
 
 		$id = $product->save();
@@ -397,8 +416,11 @@ class Tools_WooCommerce implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_update_product( $args ) {
-		$id = absint( $args['product_id'] ?? 0 );
-		$p  = $id ? wc_get_product( $id ) : null;
+		$id = Security::strict_int( $args['product_id'] ?? null );
+		if ( null === $id || $id < 1 ) {
+			return new \WP_Error( 'invalid_param', __( 'product_id must be a positive integer.', 'praisonai-mcp' ) );
+		}
+		$p = wc_get_product( $id );
 		if ( ! $p ) {
 			return new \WP_Error( 'not_found', __( 'Product not found.', 'praisonai-mcp' ) );
 		}
@@ -411,29 +433,37 @@ class Tools_WooCommerce implements Tool_Provider {
 			return $writable;
 		}
 
+		$stock_qty = null;
+		if ( isset( $args['stock_quantity'] ) ) {
+			$stock_qty = Security::strict_int( $args['stock_quantity'] );
+			if ( null === $stock_qty ) {
+				return new \WP_Error( 'invalid_param', __( 'stock_quantity must be an integer.', 'praisonai-mcp' ) );
+			}
+		}
+
 		$snapshot_id = Snapshots::capture_post( $id, 'woo_update_product' );
 
 		if ( isset( $args['name'] ) ) {
-			$p->set_name( sanitize_text_field( (string) $args['name'] ) );
+			$p->set_name( sanitize_text_field( Security::string_arg( $args['name'] ) ) );
 		}
 		if ( isset( $args['regular_price'] ) ) {
-			$p->set_regular_price( sanitize_text_field( (string) $args['regular_price'] ) );
+			$p->set_regular_price( sanitize_text_field( Security::string_arg( $args['regular_price'] ) ) );
 		}
 		if ( isset( $args['sale_price'] ) ) {
-			$p->set_sale_price( sanitize_text_field( (string) $args['sale_price'] ) );
+			$p->set_sale_price( sanitize_text_field( Security::string_arg( $args['sale_price'] ) ) );
 		}
-		if ( isset( $args['stock_quantity'] ) ) {
+		if ( null !== $stock_qty ) {
 			$p->set_manage_stock( true );
-			$p->set_stock_quantity( (int) $args['stock_quantity'] );
+			$p->set_stock_quantity( $stock_qty );
 		}
 		if ( isset( $args['stock_status'] ) ) {
-			$p->set_stock_status( sanitize_key( (string) $args['stock_status'] ) );
+			$p->set_stock_status( sanitize_key( Security::string_arg( $args['stock_status'] ) ) );
 		}
 		if ( isset( $args['description'] ) ) {
-			$p->set_description( wp_kses_post( (string) $args['description'] ) );
+			$p->set_description( wp_kses_post( Security::string_arg( $args['description'] ) ) );
 		}
 		if ( isset( $args['short_description'] ) ) {
-			$p->set_short_description( wp_kses_post( (string) $args['short_description'] ) );
+			$p->set_short_description( wp_kses_post( Security::string_arg( $args['short_description'] ) ) );
 		}
 
 		$p->save();
@@ -450,11 +480,21 @@ class Tools_WooCommerce implements Tool_Provider {
 	 * Tool: woo_bulk_update_prices.
 	 *
 	 * @param array $args Args.
-	 * @return array
+	 * @return array|\WP_Error
 	 */
 	public function tool_bulk_update_prices( $args ) {
-		$ids     = array_slice( array_map( 'absint', (array) ( $args['product_ids'] ?? array() ) ), 0, 50 );
-		$percent = max( -90, min( 500, (float) ( $args['percent_change'] ?? 0 ) ) );
+		$raw_ids = isset( $args['product_ids'] ) && is_array( $args['product_ids'] ) ? array_slice( $args['product_ids'], 0, 50 ) : array();
+		$ids     = array();
+		foreach ( $raw_ids as $raw_id ) {
+			$parsed_id = Security::strict_int( $raw_id );
+			if ( null !== $parsed_id && $parsed_id >= 1 ) {
+				$ids[] = $parsed_id;
+			}
+		}
+		if ( ! isset( $args['percent_change'] ) || ! is_numeric( $args['percent_change'] ) ) {
+			return new \WP_Error( 'invalid_param', __( 'percent_change must be a valid number.', 'praisonai-mcp' ) );
+		}
+		$percent = max( -90, min( 500, (float) $args['percent_change'] ) );
 		$factor  = 1 + ( $percent / 100 );
 		$updated = array();
 		$skipped = array();
@@ -496,12 +536,13 @@ class Tools_WooCommerce implements Tool_Provider {
 	 */
 	public function tool_list_orders( $args ) {
 		$query = array(
-			'limit'   => min( 100, max( 1, absint( $args['limit'] ?? 20 ) ) ),
+			'limit'   => Security::bounded_int( $args['limit'] ?? 20, 20, 1, 100 ),
 			'orderby' => 'date',
 			'order'   => 'DESC',
 		);
-		if ( ! empty( $args['status'] ) && 'any' !== $args['status'] ) {
-			$query['status'] = sanitize_key( (string) $args['status'] );
+		$status = Security::string_arg( $args['status'] ?? '' );
+		if ( '' !== $status && 'any' !== $status ) {
+			$query['status'] = sanitize_key( $status );
 		}
 		$orders = wc_get_orders( $query );
 		$out    = array();
@@ -529,8 +570,11 @@ class Tools_WooCommerce implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_get_order( $args ) {
-		$order_id = absint( $args['order_id'] ?? 0 );
-		$order    = $order_id ? wc_get_order( $order_id ) : null;
+		$order_id = Security::strict_int( $args['order_id'] ?? null );
+		if ( null === $order_id || $order_id < 1 ) {
+			return new \WP_Error( 'invalid_param', __( 'order_id must be a positive integer.', 'praisonai-mcp' ) );
+		}
+		$order = wc_get_order( $order_id );
 		if ( ! $order ) {
 			return new \WP_Error( 'not_found', __( 'Order not found.', 'praisonai-mcp' ) );
 		}
@@ -563,8 +607,11 @@ class Tools_WooCommerce implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_update_order_status( $args ) {
-		$order_id = absint( $args['order_id'] ?? 0 );
-		$order    = $order_id ? wc_get_order( $order_id ) : null;
+		$order_id = Security::strict_int( $args['order_id'] ?? null );
+		if ( null === $order_id || $order_id < 1 ) {
+			return new \WP_Error( 'invalid_param', __( 'order_id must be a positive integer.', 'praisonai-mcp' ) );
+		}
+		$order = wc_get_order( $order_id );
 		if ( ! $order ) {
 			return new \WP_Error( 'not_found', __( 'Order not found.', 'praisonai-mcp' ) );
 		}
@@ -573,12 +620,12 @@ class Tools_WooCommerce implements Tool_Provider {
 		}
 
 		$allowed_statuses = array( 'pending', 'processing', 'on-hold', 'completed', 'cancelled', 'failed' );
-		$status           = sanitize_key( (string) ( $args['status'] ?? '' ) );
+		$status           = sanitize_key( Security::string_arg( $args['status'] ?? '' ) );
 		if ( ! in_array( $status, $allowed_statuses, true ) ) {
 			return new \WP_Error( 'invalid_status', __( 'Invalid WooCommerce order status.', 'praisonai-mcp' ) );
 		}
 
-		$note = sanitize_text_field( (string) ( $args['note'] ?? '' ) );
+		$note = sanitize_text_field( Security::string_arg( $args['note'] ?? '' ) );
 		$order->update_status( $status, $note );
 		return array( 'order_id' => (int) $order->get_id(), 'status' => $order->get_status() );
 	}
@@ -590,8 +637,11 @@ class Tools_WooCommerce implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_refund_order( $args ) {
-		$order_id = absint( $args['order_id'] ?? 0 );
-		$order    = $order_id ? wc_get_order( $order_id ) : null;
+		$order_id = Security::strict_int( $args['order_id'] ?? null );
+		if ( null === $order_id || $order_id < 1 ) {
+			return new \WP_Error( 'invalid_param', __( 'order_id must be a positive integer.', 'praisonai-mcp' ) );
+		}
+		$order = wc_get_order( $order_id );
 		if ( ! $order ) {
 			return new \WP_Error( 'not_found', __( 'Order not found.', 'praisonai-mcp' ) );
 		}
@@ -608,7 +658,7 @@ class Tools_WooCommerce implements Tool_Provider {
 			return new \WP_Error( 'invalid_amount', __( 'Refund amount must be greater than zero and not exceed the remaining refundable amount.', 'praisonai-mcp' ) );
 		}
 
-		$reason = sanitize_text_field( (string) ( $args['reason'] ?? 'Refund via PraisonAI MCP' ) );
+		$reason = sanitize_text_field( Security::string_arg( $args['reason'] ?? 'Refund via PraisonAI MCP', 'Refund via PraisonAI MCP' ) );
 
 		$refund = wc_create_refund(
 			array(
@@ -634,7 +684,7 @@ class Tools_WooCommerce implements Tool_Provider {
 			array(
 				'post_type'      => 'shop_coupon',
 				'post_status'    => 'publish',
-				'posts_per_page' => min( 100, max( 1, absint( $args['limit'] ?? 20 ) ) ),
+				'posts_per_page' => Security::bounded_int( $args['limit'] ?? 20, 20, 1, 100 ),
 			)
 		);
 		$out = array();
@@ -666,11 +716,11 @@ class Tools_WooCommerce implements Tool_Provider {
 			return new \WP_Error( 'forbidden', __( 'You do not have permission to publish coupons.', 'praisonai-mcp' ) );
 		}
 
-		$code = sanitize_text_field( trim( (string) ( $args['code'] ?? '' ) ) );
+		$code = sanitize_text_field( trim( Security::string_arg( $args['code'] ?? '' ) ) );
 		if ( '' === $code ) {
 			return new \WP_Error( 'invalid_code', __( 'Coupon code is required.', 'praisonai-mcp' ) );
 		}
-		$discount_type = sanitize_key( (string) ( $args['discount_type'] ?? 'percent' ) );
+		$discount_type = sanitize_key( Security::string_arg( $args['discount_type'] ?? 'percent', '' ) );
 		if ( ! in_array( $discount_type, array( 'percent', 'fixed_cart', 'fixed_product' ), true ) ) {
 			return new \WP_Error( 'invalid_discount_type', __( 'Invalid coupon discount type.', 'praisonai-mcp' ) );
 		}
@@ -682,12 +732,20 @@ class Tools_WooCommerce implements Tool_Provider {
 			return new \WP_Error( 'invalid_amount', __( 'Coupon amount must be positive (and at most 100 for percentage discounts).', 'praisonai-mcp' ) );
 		}
 
+		$usage_limit = null;
+		if ( isset( $args['usage_limit'] ) && '' !== $args['usage_limit'] ) {
+			$usage_limit = Security::strict_int( $args['usage_limit'] );
+			if ( null === $usage_limit || $usage_limit < 0 ) {
+				return new \WP_Error( 'invalid_param', __( 'usage_limit must be a non-negative integer.', 'praisonai-mcp' ) );
+			}
+		}
+
 		$coupon = new \WC_Coupon();
 		$coupon->set_code( $code );
 		$coupon->set_amount( $amount );
 		$coupon->set_discount_type( $discount_type );
-		if ( ! empty( $args['usage_limit'] ) ) {
-			$coupon->set_usage_limit( absint( $args['usage_limit'] ) );
+		if ( null !== $usage_limit && $usage_limit > 0 ) {
+			$coupon->set_usage_limit( $usage_limit );
 		}
 		$id = $coupon->save();
 		return array( 'coupon_id' => (int) $id, 'code' => $coupon->get_code() );

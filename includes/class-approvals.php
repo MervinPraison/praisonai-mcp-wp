@@ -108,23 +108,39 @@ class Approvals {
 	}
 
 	/**
-	 * Transition stale executing rows (>15m) to failed and expired pending rows to expired.
+	 * Transition stale executing rows (>15m or expired) to failed and expired pending rows to expired.
+	 *
+	 * @param \wpdb|null $wpdb Optional wpdb instance override.
 	 */
-	private static function normalize_stale_rows() {
-		global $wpdb;
+	public static function normalize_stale_rows( $wpdb = null ) {
+		if ( null === $wpdb ) {
+			$wpdb = $GLOBALS['wpdb'] ?? null;
+		}
+		if ( ! $wpdb ) {
+			return;
+		}
 
-		$table        = $wpdb->prefix . 'praisonai_mcp_approvals';
-		$now          = current_time( 'mysql', true );
-		$stale_cutoff = gmdate( 'Y-m-d H:i:s', time() - 900 );
+		$table  = $wpdb->prefix . 'praisonai_mcp_approvals';
+		$now    = current_time( 'mysql', true );
+		$now_ts = strtotime( $now . ' UTC' );
+		if ( false === $now_ts ) {
+			$now_ts = time();
+		}
+		$stale_cutoff = gmdate( 'Y-m-d H:i:s', $now_ts - 900 );
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$wpdb->query(
 			$wpdb->prepare(
-				'UPDATE %i SET status = %s, result_json = %s WHERE status = %s AND reviewed_at IS NOT NULL AND reviewed_at < %s',
+				'UPDATE %i SET status = %s, result_json = %s, review_note = CASE WHEN review_note IS NULL OR review_note = %s THEN %s ELSE CONCAT(review_note, %s) END WHERE status = %s AND ( expires_at < %s OR ( reviewed_at IS NOT NULL AND reviewed_at < %s ) OR ( reviewed_at IS NULL AND created_at < %s ) )',
 				$table,
 				'failed',
 				wp_json_encode( array( 'error' => 'Execution timed out or terminated unexpectedly.' ) ),
+				'',
+				'Execution interrupted or timed out after 15 minutes.',
+				' [Execution interrupted or timed out after 15 minutes.]',
 				'executing',
+				$now,
+				$stale_cutoff,
 				$stale_cutoff
 			)
 		);
@@ -166,7 +182,7 @@ class Approvals {
 		if ( ! $row ) {
 			return null;
 		}
-		if ( 'executing' === $row['status'] && ! empty( $row['reviewed_at'] ) && strtotime( $row['reviewed_at'] ) < ( time() - 900 ) ) {
+		if ( 'executing' === $row['status'] && ! empty( $row['reviewed_at'] ) && strtotime( $row['reviewed_at'] . ' UTC' ) < ( time() - 900 ) ) {
 			$row['status'] = 'failed';
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 			$wpdb->update(
@@ -183,7 +199,7 @@ class Approvals {
 				array( '%d', '%s' )
 			);
 		}
-		if ( 'pending' === $row['status'] && strtotime( $row['expires_at'] ) < time() ) {
+		if ( 'pending' === $row['status'] && ! empty( $row['expires_at'] ) && strtotime( $row['expires_at'] . ' UTC' ) < time() ) {
 			$row['status'] = 'expired';
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 			$wpdb->update(
@@ -239,9 +255,9 @@ class Approvals {
 
 		$now_ts = time();
 		foreach ( $rows as &$row ) {
-			if ( 'executing' === ( $row['status'] ?? '' ) && ! empty( $row['reviewed_at'] ) && strtotime( $row['reviewed_at'] ) < ( $now_ts - 900 ) ) {
+			if ( 'executing' === ( $row['status'] ?? '' ) && ! empty( $row['reviewed_at'] ) && strtotime( $row['reviewed_at'] . ' UTC' ) < ( $now_ts - 900 ) ) {
 				$row['status'] = 'failed';
-			} elseif ( 'pending' === ( $row['status'] ?? '' ) && ! empty( $row['expires_at'] ) && strtotime( $row['expires_at'] ) < $now_ts ) {
+			} elseif ( 'pending' === ( $row['status'] ?? '' ) && ! empty( $row['expires_at'] ) && strtotime( $row['expires_at'] . ' UTC' ) < $now_ts ) {
 				$row['status'] = 'expired';
 			}
 		}
@@ -269,7 +285,7 @@ class Approvals {
 		if ( ! $row ) {
 			return new \WP_Error( 'not_found', __( 'Approval request not found.', 'praisonai-mcp' ) );
 		}
-		if ( 'pending' !== $row['status'] || strtotime( $row['expires_at'] ) < time() ) {
+		if ( 'pending' !== $row['status'] || ( ! empty( $row['expires_at'] ) && strtotime( $row['expires_at'] . ' UTC' ) < time() ) ) {
 			return new \WP_Error( 'invalid_state', __( 'Approval request is no longer pending.', 'praisonai-mcp' ) );
 		}
 

@@ -29,9 +29,8 @@ if ( ! function_exists( 'praisonai_mcp_uninstall_site' ) ) {
 			);
 
 			foreach ( $tables as $table ) {
-				// Table names are strictly hardcoded with $wpdb->prefix.
-				// phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery
-				$wpdb->query( "DROP TABLE IF EXISTS `{$table}`" );
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange
+				$wpdb->query( $wpdb->prepare( 'DROP TABLE IF EXISTS %i', $table ) );
 			}
 
 			delete_option( 'praisonai_mcp_settings' );

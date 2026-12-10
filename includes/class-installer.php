@@ -20,8 +20,10 @@ class Installer {
 
 	/**
 	 * Run on plugin activation.
+	 *
+	 * @param bool $flush_rewrites Whether to call flush_rewrite_rules() immediately (pass false when inside switch_to_blog()).
 	 */
-	public static function activate() {
+	public static function activate( $flush_rewrites = true ) {
 		self::create_tables();
 		self::init_default_options();
 		self::ensure_signing_key();
@@ -35,15 +37,25 @@ class Installer {
 			update_option( 'praisonai_mcp_plugin_version', PRAISONAI_MCP_VERSION, false );
 		}
 
-		flush_rewrite_rules();
+		if ( $flush_rewrites ) {
+			flush_rewrite_rules();
+		} else {
+			delete_option( 'rewrite_rules' );
+		}
 	}
 
 	/**
 	 * Run on plugin deactivation.
+	 *
+	 * @param bool $flush_rewrites Whether to call flush_rewrite_rules() immediately (pass false when inside switch_to_blog()).
 	 */
-	public static function deactivate() {
+	public static function deactivate( $flush_rewrites = true ) {
 		wp_clear_scheduled_hook( 'praisonai_mcp_daily_cleanup' );
-		flush_rewrite_rules();
+		if ( $flush_rewrites ) {
+			flush_rewrite_rules();
+		} else {
+			delete_option( 'rewrite_rules' );
+		}
 	}
 
 	/**
@@ -52,7 +64,7 @@ class Installer {
 	public static function maybe_upgrade() {
 		$current        = (string) get_option( 'praisonai_mcp_db_version', '' );
 		$plugin_version = (string) get_option( 'praisonai_mcp_plugin_version', '' );
-		$needs_db       = ( '' === $current || version_compare( $current, self::DB_VERSION, '<' ) || self::DB_VERSION !== $current );
+		$needs_db       = ( self::DB_VERSION !== $current );
 		$needs_plugin   = ( defined( 'PRAISONAI_MCP_VERSION' ) && PRAISONAI_MCP_VERSION !== $plugin_version );
 
 		if ( $needs_db ) {
@@ -484,6 +496,10 @@ class Installer {
 
 		$settings = get_option( 'praisonai_mcp_settings', self::get_default_settings() );
 		$now      = current_time( 'mysql', true );
+		$now_ts   = strtotime( $now . ' UTC' );
+		if ( false === $now_ts ) {
+			$now_ts = time();
+		}
 
 		$tokens_table = $wpdb->prefix . 'praisonai_mcp_tokens';
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
@@ -491,7 +507,7 @@ class Installer {
 			$wpdb->prepare(
 				'DELETE FROM %i WHERE expires_at < %s',
 				$tokens_table,
-				gmdate( 'Y-m-d H:i:s', strtotime( $now ) - DAY_IN_SECONDS )
+				gmdate( 'Y-m-d H:i:s', $now_ts - DAY_IN_SECONDS )
 			)
 		);
 
@@ -505,38 +521,11 @@ class Installer {
 			)
 		);
 
+		Approvals::normalize_stale_rows();
+
 		$approvals_table = $wpdb->prefix . 'praisonai_mcp_approvals';
-		$stale_cutoff    = gmdate( 'Y-m-d H:i:s', strtotime( $now ) - 900 );
-		// Transition stale 'executing' approvals (interrupted/timed-out after 15 minutes) to 'failed'.
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		$wpdb->query(
-			$wpdb->prepare(
-				'UPDATE %i SET status = %s, review_note = CASE WHEN review_note IS NULL OR review_note = %s THEN %s ELSE CONCAT(review_note, %s) END WHERE status = %s AND ( expires_at < %s OR ( reviewed_at IS NOT NULL AND reviewed_at < %s ) OR ( reviewed_at IS NULL AND created_at < %s ) )',
-				$approvals_table,
-				'failed',
-				'',
-				'Execution interrupted or timed out after 15 minutes.',
-				' [Execution interrupted or timed out after 15 minutes.]',
-				'executing',
-				$now,
-				$stale_cutoff,
-				$stale_cutoff
-			)
-		);
-
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		$wpdb->query(
-			$wpdb->prepare(
-				'UPDATE %i SET status = %s WHERE status = %s AND expires_at < %s',
-				$approvals_table,
-				'expired',
-				'pending',
-				$now
-			)
-		);
-
-		$days          = max( 1, absint( $settings['audit_retention_days'] ?? 30 ) );
-		$retention_cut = gmdate( 'Y-m-d H:i:s', strtotime( $now ) - ( $days * DAY_IN_SECONDS ) );
+		$days            = max( 1, absint( $settings['audit_retention_days'] ?? 30 ) );
+		$retention_cut   = gmdate( 'Y-m-d H:i:s', $now_ts - ( $days * DAY_IN_SECONDS ) );
 		// Prune terminal approval rows older than retention window.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$wpdb->query(
@@ -553,7 +542,7 @@ class Installer {
 
 		// Prune revoked DCR/CIMD clients older than 30 days to prevent hitting the active/registered client cap.
 		$clients_table    = $wpdb->prefix . 'praisonai_mcp_oauth_clients';
-		$client_prune_cut = gmdate( 'Y-m-d H:i:s', strtotime( $now ) - ( 30 * DAY_IN_SECONDS ) );
+		$client_prune_cut = gmdate( 'Y-m-d H:i:s', $now_ts - ( 30 * DAY_IN_SECONDS ) );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$wpdb->query(
 			$wpdb->prepare(

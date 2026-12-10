@@ -133,8 +133,11 @@ class Tools_Blocks implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_get_post_blocks( $args ) {
-		$post_id = absint( $args['post_id'] ?? 0 );
-		$post    = get_post( $post_id );
+		$post_id = Security::strict_int( $args['post_id'] ?? null );
+		if ( null === $post_id || $post_id < 1 ) {
+			return new \WP_Error( 'invalid_param', __( 'post_id must be a positive integer.', 'praisonai-mcp' ) );
+		}
+		$post = get_post( $post_id );
 		if ( ! $post ) {
 			return new \WP_Error( 'not_found', __( 'Post not found.', 'praisonai-mcp' ) );
 		}
@@ -158,9 +161,12 @@ class Tools_Blocks implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_update_post_block( $args ) {
-		$post_id = absint( $args['post_id'] ?? 0 );
-		$path    = trim( (string) ( $args['block_path'] ?? '' ) );
-		$post    = get_post( $post_id );
+		$post_id = Security::strict_int( $args['post_id'] ?? null );
+		if ( null === $post_id || $post_id < 1 ) {
+			return new \WP_Error( 'invalid_param', __( 'post_id must be a positive integer.', 'praisonai-mcp' ) );
+		}
+		$path = trim( Security::string_arg( $args['block_path'] ?? '' ) );
+		$post = get_post( $post_id );
 
 		if ( ! $post ) {
 			return new \WP_Error( 'not_found', __( 'Post not found.', 'praisonai-mcp' ) );
@@ -211,7 +217,7 @@ class Tools_Blocks implements Tool_Provider {
 			$target['attrs'] = array_merge( (array) ( $target['attrs'] ?? array() ), $clean_attrs );
 		}
 		if ( isset( $args['inner_html'] ) ) {
-			$clean_html             = wp_kses_post( (string) $args['inner_html'] );
+			$clean_html             = wp_kses_post( Security::string_arg( $args['inner_html'] ) );
 			$target['innerHTML']    = $clean_html;
 			$target['innerContent'] = array( $clean_html );
 		}
@@ -246,8 +252,11 @@ class Tools_Blocks implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_insert_post_block( $args ) {
-		$post_id    = absint( $args['post_id'] ?? 0 );
-		$block_name = sanitize_text_field( (string) ( $args['block_name'] ?? '' ) );
+		$post_id = Security::strict_int( $args['post_id'] ?? null );
+		if ( null === $post_id || $post_id < 1 ) {
+			return new \WP_Error( 'invalid_param', __( 'post_id must be a positive integer.', 'praisonai-mcp' ) );
+		}
+		$block_name = sanitize_text_field( Security::string_arg( $args['block_name'] ?? '' ) );
 		$post       = get_post( $post_id );
 
 		if ( ! $post ) {
@@ -271,9 +280,18 @@ class Tools_Blocks implements Tool_Provider {
 			return new \WP_Error( 'forbidden', __( 'Inserting core/html or core/shortcode blocks requires the unfiltered_html capability.', 'praisonai-mcp' ) );
 		}
 
+		$pos = -1;
+		if ( isset( $args['position'] ) ) {
+			$parsed_pos = Security::strict_int( $args['position'] );
+			if ( null === $parsed_pos || $parsed_pos < -1 ) {
+				return new \WP_Error( 'invalid_param', __( 'position must be -1 (append) or a non-negative integer.', 'praisonai-mcp' ) );
+			}
+			$pos = $parsed_pos;
+		}
+
 		$snapshot_id = Snapshots::capture_post( $post_id, 'insert_post_block' );
 		$blocks      = self::filter_non_empty_blocks( parse_blocks( $post->post_content ) );
-		$clean_html  = wp_kses_post( (string) ( $args['inner_html'] ?? '' ) );
+		$clean_html  = wp_kses_post( Security::string_arg( $args['inner_html'] ?? '' ) );
 		$clean_attrs = isset( $args['attrs'] ) && is_array( $args['attrs'] ) ? self::sanitize_block_attrs( $args['attrs'], $allow_unfiltered ) : array();
 		$new_block   = array(
 			'blockName'    => $block_name,
@@ -283,7 +301,6 @@ class Tools_Blocks implements Tool_Provider {
 			'innerContent' => array( $clean_html ),
 		);
 
-		$pos = isset( $args['position'] ) ? (int) $args['position'] : -1;
 		if ( $pos < 0 || $pos >= count( $blocks ) ) {
 			$blocks[] = $new_block;
 			$pos      = count( $blocks ) - 1;
@@ -320,9 +337,15 @@ class Tools_Blocks implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_delete_post_block( $args ) {
-		$post_id = absint( $args['post_id'] ?? 0 );
-		$index   = absint( $args['block_index'] ?? 0 );
-		$post    = get_post( $post_id );
+		$post_id = Security::strict_int( $args['post_id'] ?? null );
+		if ( null === $post_id || $post_id < 1 ) {
+			return new \WP_Error( 'invalid_param', __( 'post_id must be a positive integer.', 'praisonai-mcp' ) );
+		}
+		$index = Security::strict_int( $args['block_index'] ?? null );
+		if ( null === $index || $index < 0 ) {
+			return new \WP_Error( 'invalid_param', __( 'block_index must be a non-negative integer.', 'praisonai-mcp' ) );
+		}
+		$post = get_post( $post_id );
 
 		if ( ! $post ) {
 			return new \WP_Error( 'not_found', __( 'Post not found.', 'praisonai-mcp' ) );
@@ -376,8 +399,8 @@ class Tools_Blocks implements Tool_Provider {
 		if ( ! class_exists( 'WP_Block_Patterns_Registry' ) ) {
 			return array( 'patterns' => array() );
 		}
-		$search   = strtolower( sanitize_text_field( (string) ( $args['search'] ?? '' ) ) );
-		$limit    = min( 100, max( 1, absint( $args['limit'] ?? 30 ) ) );
+		$search   = strtolower( sanitize_text_field( Security::string_arg( $args['search'] ?? '' ) ) );
+		$limit    = Security::bounded_int( $args['limit'] ?? 30, 30, 1, 100 );
 		$patterns = \WP_Block_Patterns_Registry::get_instance()->get_all_registered();
 		$out      = array();
 		foreach ( $patterns as $pattern ) {

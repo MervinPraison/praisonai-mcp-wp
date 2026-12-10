@@ -309,17 +309,26 @@ class Tools_Site_Admin implements Tool_Provider {
 	 */
 	public function tool_list_comments( $args ) {
 		$allowed_statuses = array( 'all', 'approve', 'hold', 'spam', 'trash' );
-		$status           = sanitize_key( (string) ( $args['status'] ?? 'all' ) );
+		$status           = sanitize_key( Security::string_arg( $args['status'] ?? 'all', '' ) );
 		if ( ! in_array( $status, $allowed_statuses, true ) ) {
 			return new \WP_Error( 'invalid_status', __( 'Invalid comment status filter.', 'praisonai-mcp' ) );
 		}
 
+		$post_id_filter = 0;
+		if ( isset( $args['post_id'] ) ) {
+			$parsed_post_id = Security::strict_int( $args['post_id'] );
+			if ( null === $parsed_post_id || $parsed_post_id < 0 ) {
+				return new \WP_Error( 'invalid_param', __( 'post_id must be a non-negative integer.', 'praisonai-mcp' ) );
+			}
+			$post_id_filter = $parsed_post_id;
+		}
+
 		$comments = get_comments(
 			array(
-				'post_id'  => absint( $args['post_id'] ?? 0 ),
+				'post_id'  => $post_id_filter,
 				'status'   => $status,
 				'type__in' => array( 'comment', 'pingback', 'trackback' ),
-				'number'   => min( 100, max( 1, absint( $args['number'] ?? 20 ) ) ),
+				'number'   => Security::bounded_int( $args['number'] ?? 20, 20, 1, 100 ),
 			)
 		);
 		$out = array();
@@ -357,15 +366,29 @@ class Tools_Site_Admin implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_moderate_comment( $args ) {
-		$id               = absint( $args['comment_id'] ?? 0 );
-		$status           = sanitize_key( (string) ( $args['status'] ?? '' ) );
+		$id = Security::strict_int( $args['comment_id'] ?? null );
+		if ( null === $id || $id < 1 ) {
+			return new \WP_Error( 'invalid_param', __( 'comment_id must be a positive integer.', 'praisonai-mcp' ) );
+		}
+		$status           = sanitize_key( Security::string_arg( $args['status'] ?? '' ) );
 		$allowed_statuses = array( 'approve', 'hold', 'spam', 'trash' );
 
 		if ( ! in_array( $status, $allowed_statuses, true ) ) {
 			return new \WP_Error( 'invalid_status', __( 'Invalid comment moderation status.', 'praisonai-mcp' ) );
 		}
-		if ( ! $id || ! current_user_can( 'moderate_comments' ) || ! current_user_can( 'edit_comment', $id ) ) {
+		if ( ! current_user_can( 'moderate_comments' ) ) {
+			return new \WP_Error( 'forbidden', __( 'You do not have permission to moderate comments.', 'praisonai-mcp' ) );
+		}
+
+		$comment = get_comment( $id );
+		if ( ! $comment ) {
+			return new \WP_Error( 'not_found', __( 'Comment not found.', 'praisonai-mcp' ) );
+		}
+		if ( ! current_user_can( 'edit_comment', $id ) ) {
 			return new \WP_Error( 'forbidden', __( 'You do not have permission to moderate this comment.', 'praisonai-mcp' ) );
+		}
+		if ( ! in_array( Security::string_arg( $comment->comment_type ?? '' ), array( 'comment', 'pingback', 'trackback', '' ), true ) ) {
+			return new \WP_Error( 'forbidden_comment_type', __( 'Moderating internal or non-comment record types via MCP is blocked.', 'praisonai-mcp' ) );
 		}
 
 		$ok = wp_set_comment_status( $id, $status );
@@ -427,8 +450,8 @@ class Tools_Site_Admin implements Tool_Provider {
 	public function tool_list_users( $args ) {
 		$users = get_users(
 			array(
-				'role'   => sanitize_key( $args['role'] ?? '' ),
-				'number' => min( 100, max( 1, absint( $args['number'] ?? 25 ) ) ),
+				'role'   => sanitize_key( Security::string_arg( $args['role'] ?? '' ) ),
+				'number' => Security::bounded_int( $args['number'] ?? 25, 25, 1, 100 ),
 			)
 		);
 		$out = array();
@@ -494,7 +517,7 @@ class Tools_Site_Admin implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_get_site_option( $args ) {
-		$key = sanitize_key( (string) ( $args['option_name'] ?? '' ) );
+		$key = sanitize_key( Security::string_arg( $args['option_name'] ?? '' ) );
 		if ( '' === $key || ! self::is_allowed_option( $key ) ) {
 			return new \WP_Error( 'blocked_option', __( 'Reading this site option via MCP is forbidden. Only a small allowlist of display and editorial settings is permitted.', 'praisonai-mcp' ) );
 		}
@@ -511,7 +534,7 @@ class Tools_Site_Admin implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_update_site_option( $args ) {
-		$key = sanitize_key( (string) ( $args['option_name'] ?? '' ) );
+		$key = sanitize_key( Security::string_arg( $args['option_name'] ?? '' ) );
 		if ( '' === $key || ! self::is_allowed_option( $key ) ) {
 			return new \WP_Error( 'blocked_option', __( 'Modifying this site option via MCP is forbidden. Only a small allowlist of display and editorial settings is permitted.', 'praisonai-mcp' ) );
 		}
@@ -569,7 +592,7 @@ class Tools_Site_Admin implements Tool_Provider {
 	 * @return array
 	 */
 	public function tool_list_cron_events( $args ) {
-		$limit  = min( 200, max( 1, absint( $args['limit'] ?? 50 ) ) );
+		$limit  = Security::bounded_int( $args['limit'] ?? 50, 50, 1, 200 );
 		$crons  = function_exists( '_get_cron_array' ) ? _get_cron_array() : array();
 		$events = array();
 
@@ -604,7 +627,7 @@ class Tools_Site_Admin implements Tool_Provider {
 			return new \WP_Error( 'forbidden', __( 'Only Multisite Network Administrators may read the shared debug.log.', 'praisonai-mcp' ) );
 		}
 
-		$lines       = min( 200, max( 1, absint( $args['lines'] ?? 50 ) ) );
+		$lines       = Security::bounded_int( $args['lines'] ?? 50, 50, 1, 200 );
 		$content_dir = defined( 'WP_CONTENT_DIR' ) ? realpath( WP_CONTENT_DIR ) : false;
 		if ( ! $content_dir ) {
 			return new \WP_Error( 'unavailable', __( 'WP_CONTENT_DIR is unavailable.', 'praisonai-mcp' ) );
@@ -697,7 +720,7 @@ class Tools_Site_Admin implements Tool_Provider {
 	 * @return bool
 	 */
 	public static function is_allowed_option( $option_name ) {
-		return in_array( (string) $option_name, self::$allowed_options, true );
+		return in_array( Security::string_arg( $option_name ), self::$allowed_options, true );
 	}
 
 	/**

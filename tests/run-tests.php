@@ -123,11 +123,18 @@ pmcp_assert( ! $has_plaintext, 'PAT is SHA-256 hashed at rest (never stored in p
 $verified = OAuth_Server::verify_bearer_token( $pat['token'] );
 pmcp_assert( ! is_wp_error( $verified ) && 1 === $verified['user_id'], 'Bearer token authenticates user #1' );
 
-// Reject token in URL parameter.
+// Reject token in URL query parameter, but allow JSON body fields named "token".
 $url_req = new WP_REST_Request( 'POST', '/praisonai-mcp/v1/mcp' );
-$url_req->set_param( 'access_token', $pat['token'] );
+$url_req->set_query_params( array( 'access_token' => $pat['token'] ) );
 $url_auth = OAuth_Server::authenticate_request( $url_req );
 pmcp_assert( is_wp_error( $url_auth ) && 'praisonai_mcp_insecure_token_transport' === $url_auth->get_error_code(), 'Rejects credentials passed in URL query parameters' );
+
+$body_token_req = new WP_REST_Request( 'POST', '/praisonai-mcp/v1/mcp' );
+$body_token_req->set_header( 'authorization', 'Bearer ' . $pat['token'] );
+$body_token_req->set_param( 'token', 'not-a-query-param' );
+$body_token_req->set_body( wp_json_encode( array( 'token' => 'not-a-query-param' ) ) );
+$body_token_auth = OAuth_Server::authenticate_request( $body_token_req );
+pmcp_assert( ! is_wp_error( $body_token_auth ) && 1 === (int) ( $body_token_auth['user_id'] ?? 0 ), 'JSON body {"token": "..."} is NOT rejected as a URL query parameter' );
 
 // Revoke token and verify immediate rejection.
 OAuth_Server::revoke_token_by_id( $pat['id'] );
@@ -1237,6 +1244,539 @@ foreach ( $ship_files as $path ) {
 	}
 }
 pmcp_assert( empty( $stale_hits ), 'H9 + N21: Zero stale strings across shipping PHP/JS/readme.txt/README.md' . ( empty( $stale_hits ) ? '' : ' (hits: ' . implode( '; ', $stale_hits ) . ')' ) );
+
+// =========================================================================
+// 21. v1.0.5 MCP 2025-11-25, OAuth 2.1, Timezone, Input Hardening & Restore Regressions
+// =========================================================================
+echo "\n21. v1.0.5 Protocol, OAuth 2.1, Security, Timezone & Restore Regressions\n";
+
+$v105_pat = OAuth_Server::create_personal_access_token( 1, 'v105 Admin PAT', 'mcp:read mcp:write mcp:seo mcp:admin', 7 );
+$v105_ro  = OAuth_Server::create_personal_access_token( 1, 'v105 ReadOnly PAT', 'mcp:read', 7 );
+
+// 21a. MCP 2025-11-25 negotiation + MCP-Protocol-Version header validation.
+$v105_sess  = '';
+$init_1125  = $server->handle_jsonrpc_message(
+	array( 'jsonrpc' => '2.0', 'id' => 2101, 'method' => 'initialize', 'params' => array( 'protocolVersion' => '2025-11-25' ) ),
+	$admin_auth,
+	$v105_sess
+);
+pmcp_assert( '2025-11-25' === ( $init_1125['result']['protocolVersion'] ?? '' ), 'v1.0.5: initialize negotiates 2025-11-25 protocol' );
+$caps_1125 = $init_1125['result']['capabilities'] ?? array();
+pmcp_assert(
+	false === ( $caps_1125['tools']['listChanged'] ?? null )
+	&& false === ( $caps_1125['resources']['listChanged'] ?? null )
+	&& false === ( $caps_1125['resources']['subscribe'] ?? null )
+	&& false === ( $caps_1125['prompts']['listChanged'] ?? null ),
+	'v1.0.5: initialize reports listChanged=false on tools/resources/prompts and subscribe=false on resources'
+);
+
+$init_fallback = $server->handle_jsonrpc_message(
+	array( 'jsonrpc' => '2.0', 'id' => 2102, 'method' => 'initialize', 'params' => array( 'protocolVersion' => '1999-01-01' ) ),
+	$admin_auth,
+	$v105_sess
+);
+pmcp_assert( PRAISONAI_MCP_PROTOCOL_VERSION === ( $init_fallback['result']['protocolVersion'] ?? '' ), 'v1.0.5: initialize falls back to default PRAISONAI_MCP_PROTOCOL_VERSION on unknown protocolVersion' );
+
+$pv_ok_req = new \WP_REST_Request( 'POST', '/praisonai-mcp/v1/mcp' );
+$pv_ok_req->set_header( 'authorization', 'Bearer ' . $v105_pat['token'] );
+$pv_ok_req->set_header( 'mcp-protocol-version', '2025-11-25' );
+$pv_ok_req->set_header( 'accept', 'application/json, text/event-stream' );
+$pv_ok_req->set_body( '{"jsonrpc":"2.0","id":2103,"method":"ping"}' );
+$pv_ok_resp = pmcp_test_dispatch_rest( $pv_ok_req, array( $server, 'check_mcp_permissions' ), array( $server, 'handle_http_request' ) );
+pmcp_assert( 200 === $pv_ok_resp->get_status() && isset( $pv_ok_resp->get_data()['result'] ), 'v1.0.5: POST /mcp accepts valid MCP-Protocol-Version: 2025-11-25' );
+
+$pv_bad_req = new \WP_REST_Request( 'POST', '/praisonai-mcp/v1/mcp' );
+$pv_bad_req->set_header( 'authorization', 'Bearer ' . $v105_pat['token'] );
+$pv_bad_req->set_header( 'mcp-protocol-version', '1999-01-01' );
+$pv_bad_req->set_body( '{"jsonrpc":"2.0","id":2104,"method":"ping"}' );
+$pv_bad_resp = pmcp_test_dispatch_rest( $pv_bad_req, array( $server, 'check_mcp_permissions' ), array( $server, 'handle_http_request' ) );
+pmcp_assert( 400 === $pv_bad_resp->get_status() && -32600 === (int) ( $pv_bad_resp->get_data()['error']['code'] ?? 0 ), 'v1.0.5: POST /mcp rejects unsupported MCP-Protocol-Version: 1999-01-01 with HTTP 400' );
+
+$pv_del_bad = new \WP_REST_Request( 'DELETE', '/praisonai-mcp/v1/mcp' );
+$pv_del_bad->set_header( 'authorization', 'Bearer ' . $v105_pat['token'] );
+$pv_del_bad->set_header( 'mcp-protocol-version', '1999-01-01' );
+$pv_del_bad->set_header( 'mcp-session-id', $v105_sess );
+$pv_del_resp = pmcp_test_dispatch_rest( $pv_del_bad, array( $server, 'check_mcp_permissions' ), array( $server, 'handle_http_request' ) );
+pmcp_assert( 400 === $pv_del_resp->get_status(), 'v1.0.5: DELETE /mcp rejects unsupported MCP-Protocol-Version with HTTP 400' );
+
+// 21b. GET /mcp returns HTTP 405 with Allow: POST, DELETE, OPTIONS (preserved even if WP rest_send_allow_header overwrote Allow).
+$get_mcp_req = new \WP_REST_Request( 'GET', '/praisonai-mcp/v1/mcp' );
+$get_mcp_req->set_header( 'authorization', 'Bearer ' . $v105_pat['token'] );
+$get_mcp_resp = pmcp_test_dispatch_rest( $get_mcp_req, array( $server, 'check_mcp_permissions' ), array( $server, 'handle_http_request' ) );
+$get_mcp_resp->header( 'Allow', 'POST, GET, DELETE', true );
+$get_mcp_after = $server->filter_rest_post_dispatch( $get_mcp_resp, rest_get_server(), $get_mcp_req );
+pmcp_assert(
+	405 === $get_mcp_after->get_status() && 'POST, DELETE, OPTIONS' === ( $get_mcp_after->get_headers()['Allow'] ?? '' ),
+	'v1.0.5: GET /mcp returns HTTP 405 with Allow: POST, DELETE, OPTIONS preserved after rest_post_dispatch'
+);
+
+// WP core rest_invalid_json on /mcp converted to standard JSON-RPC 2.0 -32700 Parse Error.
+$inv_json_req  = new \WP_REST_Request( 'POST', '/praisonai-mcp/v1/mcp' );
+$inv_json_err  = new \WP_Error( 'rest_invalid_json', 'Invalid JSON body passed.', array( 'status' => 400 ) );
+$inv_json_resp = $server->filter_rest_after_callbacks( $inv_json_err, array(), $inv_json_req );
+pmcp_assert(
+	$inv_json_resp instanceof \WP_REST_Response
+	&& 400 === $inv_json_resp->get_status()
+	&& -32700 === (int) ( $inv_json_resp->get_data()['error']['code'] ?? 0 ),
+	'v1.0.5: WP rest_invalid_json on /mcp converts to JSON-RPC 2.0 -32700 Parse Error (HTTP 400)'
+);
+
+// 21c. Notifications, client responses -> null / HTTP 202, and true 0-byte empty body filter.
+$notif_res = $server->handle_jsonrpc_message(
+	array( 'jsonrpc' => '2.0', 'method' => 'notifications/initialized' ),
+	$admin_auth,
+	$v105_sess
+);
+pmcp_assert( null === $notif_res, 'v1.0.5: notifications/initialized returns null' );
+
+$client_resp_msg = $server->handle_jsonrpc_message(
+	array( 'jsonrpc' => '2.0', 'id' => 1, 'result' => array() ),
+	$admin_auth,
+	$v105_sess
+);
+pmcp_assert( null === $client_resp_msg, 'v1.0.5: Client JSON-RPC response returns null' );
+
+$unknown_notif = $server->handle_jsonrpc_message(
+	array( 'jsonrpc' => '2.0', 'method' => 'nonexistent/notification_method' ),
+	$admin_auth,
+	$v105_sess
+);
+pmcp_assert( null === $unknown_notif, 'v1.0.5: Notification with unknown method returns null (no JSON-RPC error reply)' );
+
+$http_notif_req = new \WP_REST_Request( 'POST', '/praisonai-mcp/v1/mcp' );
+$http_notif_req->set_header( 'authorization', 'Bearer ' . $v105_pat['token'] );
+$http_notif_req->set_body( '{"jsonrpc":"2.0","method":"notifications/initialized"}' );
+$http_notif_resp = pmcp_test_dispatch_rest( $http_notif_req, array( $server, 'check_mcp_permissions' ), array( $server, 'handle_http_request' ) );
+pmcp_assert( 202 === $http_notif_resp->get_status() && null === $http_notif_resp->get_data(), 'v1.0.5: HTTP POST notifications/initialized returns HTTP 202 with null data' );
+
+$http_cresp_req = new \WP_REST_Request( 'POST', '/praisonai-mcp/v1/mcp' );
+$http_cresp_req->set_header( 'authorization', 'Bearer ' . $v105_pat['token'] );
+$http_cresp_req->set_body( '{"jsonrpc":"2.0","id":1,"result":{}}' );
+$http_cresp_resp = pmcp_test_dispatch_rest( $http_cresp_req, array( $server, 'check_mcp_permissions' ), array( $server, 'handle_http_request' ) );
+pmcp_assert( 202 === $http_cresp_resp->get_status() && null === $http_cresp_resp->get_data(), 'v1.0.5: HTTP POST client JSON-RPC response returns HTTP 202 with null data' );
+
+$empty_202 = new \WP_REST_Response( null, 202 );
+$empty_204 = new \WP_REST_Response( null, 204 );
+$non_empty = new \WP_REST_Response( array( 'ok' => true ), 200 );
+pmcp_assert(
+	true === $server->filter_rest_pre_serve_empty_response( false, $empty_202, $http_notif_req, rest_get_server() )
+	&& true === $server->filter_rest_pre_serve_empty_response( false, $empty_204, $http_notif_req, rest_get_server() )
+	&& false === $server->filter_rest_pre_serve_empty_response( false, $non_empty, $http_notif_req, rest_get_server() ),
+	'v1.0.5: filter_rest_pre_serve_empty_response() returns true for 202/204 null data (0-byte body) and false for 200'
+);
+
+// 21d. Object with numeric key "0" is rejected as non-batch (-32600), NOT executed as batch!
+$fake_batch_req = new \WP_REST_Request( 'POST', '/praisonai-mcp/v1/mcp' );
+$fake_batch_req->set_header( 'authorization', 'Bearer ' . $v105_pat['token'] );
+$fake_batch_req->set_body( '{"0":{"jsonrpc":"2.0","id":1,"method":"ping"}}' );
+$fake_batch_resp = pmcp_test_dispatch_rest( $fake_batch_req, array( $server, 'check_mcp_permissions' ), array( $server, 'handle_http_request' ) );
+pmcp_assert(
+	-32600 === (int) ( $fake_batch_resp->get_data()['error']['code'] ?? 0 ),
+	'v1.0.5: {"0":{"jsonrpc":"2.0","id":1,"method":"ping"}} rejected as non-batch (-32600)'
+);
+
+// 21e. JSON-RPC batching rejected on 2025-06-18 & 2025-11-25, allowed on 2025-03-26 & omitted.
+$small_batch = '[{"jsonrpc":"2.0","id":1,"method":"ping"}]';
+foreach ( array( '2025-06-18', '2025-11-25' ) as $nobatch_ver ) {
+	$nb_req = new \WP_REST_Request( 'POST', '/praisonai-mcp/v1/mcp' );
+	$nb_req->set_header( 'authorization', 'Bearer ' . $v105_pat['token'] );
+	$nb_req->set_header( 'mcp-protocol-version', $nobatch_ver );
+	$nb_req->set_body( $small_batch );
+	$nb_resp = pmcp_test_dispatch_rest( $nb_req, array( $server, 'check_mcp_permissions' ), array( $server, 'handle_http_request' ) );
+	pmcp_assert( 400 === $nb_resp->get_status() && -32600 === (int) ( $nb_resp->get_data()['error']['code'] ?? 0 ), "v1.0.5: JSON-RPC batch rejected with HTTP 400 when MCP-Protocol-Version={$nobatch_ver}" );
+}
+foreach ( array( '2025-03-26', '' ) as $okbatch_ver ) {
+	$ob_req = new \WP_REST_Request( 'POST', '/praisonai-mcp/v1/mcp' );
+	$ob_req->set_header( 'authorization', 'Bearer ' . $v105_pat['token'] );
+	if ( '' !== $okbatch_ver ) {
+		$ob_req->set_header( 'mcp-protocol-version', $okbatch_ver );
+	}
+	$ob_req->set_body( $small_batch );
+	$ob_resp = pmcp_test_dispatch_rest( $ob_req, array( $server, 'check_mcp_permissions' ), array( $server, 'handle_http_request' ) );
+	$lbl     = '' === $okbatch_ver ? 'omitted' : $okbatch_ver;
+	pmcp_assert( 200 === $ob_resp->get_status() && is_array( $ob_resp->get_data() ) && isset( $ob_resp->get_data()[0]['result'] ), "v1.0.5: JSON-RPC batch allowed with HTTP 200 when MCP-Protocol-Version is {$lbl}" );
+}
+
+// 21f. Accept header negotiation (Accept: text/plain -> HTTP 406).
+$acc_bad_req = new \WP_REST_Request( 'POST', '/praisonai-mcp/v1/mcp' );
+$acc_bad_req->set_header( 'authorization', 'Bearer ' . $v105_pat['token'] );
+$acc_bad_req->set_header( 'accept', 'text/plain' );
+$acc_bad_req->set_body( '{"jsonrpc":"2.0","id":2105,"method":"ping"}' );
+$acc_bad_resp = pmcp_test_dispatch_rest( $acc_bad_req, array( $server, 'check_mcp_permissions' ), array( $server, 'handle_http_request' ) );
+pmcp_assert( 406 === $acc_bad_resp->get_status(), 'v1.0.5: POST /mcp with Accept: text/plain returns HTTP 406' );
+
+// 21g. WWW-Authenticate error="invalid_token" on 401 & error="insufficient_scope" on 403.
+$_SERVER['REMOTE_ADDR'] = '198.51.100.77';
+Security::clear_auth_failures( '198.51.100.77' );
+$inv_tok_req = new \WP_REST_Request( 'POST', '/praisonai-mcp/v1/mcp' );
+$inv_tok_req->set_header( 'authorization', 'Bearer pmcp_pat_bogus_invalid_token_xyz' );
+$inv_tok_req->set_body( '{"jsonrpc":"2.0","id":2106,"method":"ping"}' );
+$inv_tok_resp = pmcp_test_dispatch_rest( $inv_tok_req, array( $server, 'check_mcp_permissions' ), array( $server, 'handle_http_request' ) );
+$inv_www_auth = (string) ( $inv_tok_resp->get_headers()['WWW-Authenticate'] ?? '' );
+pmcp_assert(
+	401 === $inv_tok_resp->get_status() && false !== strpos( $inv_www_auth, 'error="invalid_token"' ),
+	'v1.0.5: Rejected Bearer token 401 includes WWW-Authenticate error="invalid_token"'
+);
+Security::clear_auth_failures( '198.51.100.77' );
+
+$scope_req = new \WP_REST_Request( 'POST', '/praisonai-mcp/v1/mcp' );
+$scope_req->set_header( 'authorization', 'Bearer ' . $v105_ro['token'] );
+$scope_req->set_body( wp_json_encode( array( 'jsonrpc' => '2.0', 'id' => 2107, 'method' => 'tools/call', 'params' => array( 'name' => 'create_post', 'arguments' => array( 'title' => 'Nope' ) ) ) ) );
+$scope_resp     = pmcp_test_dispatch_rest( $scope_req, array( $server, 'check_mcp_permissions' ), array( $server, 'handle_http_request' ) );
+$scope_www_auth = (string) ( $scope_resp->get_headers()['WWW-Authenticate'] ?? '' );
+pmcp_assert(
+	403 === $scope_resp->get_status()
+	&& false !== strpos( $scope_www_auth, 'error="insufficient_scope"' )
+	&& false !== strpos( $scope_www_auth, 'scope="mcp:write"' ),
+	'v1.0.5: Insufficient scope on HTTP tools/call returns HTTP 403 + WWW-Authenticate error="insufficient_scope"'
+);
+
+// 21h. Unknown pagination cursor, non-object arguments, and missing resources/read data.uri.
+foreach ( array( 'tools/list', 'resources/list', 'resources/templates/list', 'prompts/list' ) as $list_method ) {
+	$cur_res = $server->handle_jsonrpc_message(
+		array( 'jsonrpc' => '2.0', 'id' => 2110, 'method' => $list_method, 'params' => array( 'cursor' => 'bogus-cursor-123' ) ),
+		$admin_auth,
+		$v105_sess
+	);
+	pmcp_assert( -32602 === (int) ( $cur_res['error']['code'] ?? 0 ), "v1.0.5: Unknown pagination cursor on {$list_method} returns -32602" );
+}
+$non_obj_str = $server->handle_jsonrpc_message(
+	array( 'jsonrpc' => '2.0', 'id' => 2111, 'method' => 'tools/call', 'params' => array( 'name' => 'list_posts', 'arguments' => 'not-an-object' ) ),
+	$admin_auth,
+	$v105_sess
+);
+$non_obj_lst = $server->handle_jsonrpc_message(
+	array( 'jsonrpc' => '2.0', 'id' => 2112, 'method' => 'tools/call', 'params' => array( 'name' => 'list_posts', 'arguments' => array( 'a', 'b' ) ) ),
+	$admin_auth,
+	$v105_sess
+);
+pmcp_assert( -32602 === (int) ( $non_obj_str['error']['code'] ?? 0 ) && -32602 === (int) ( $non_obj_lst['error']['code'] ?? 0 ), 'v1.0.5: Non-object tool arguments (string or list) return -32602' );
+
+$missing_uri = 'wordpress://post/99999999';
+$miss_res    = $server->handle_jsonrpc_message(
+	array( 'jsonrpc' => '2.0', 'id' => 2113, 'method' => 'resources/read', 'params' => array( 'uri' => $missing_uri ) ),
+	$admin_auth,
+	$v105_sess
+);
+pmcp_assert(
+	-32602 === (int) ( $miss_res['error']['code'] ?? 0 ) && $missing_uri === ( $miss_res['error']['data']['uri'] ?? '' ),
+	'v1.0.5: Missing resources/read error includes data.uri'
+);
+
+// 21i. Pre-auth max_request_bytes rejected in check_mcp_permissions() with HTTP 413 before auth.
+$s_max                   = Security::get_settings();
+$orig_max_bytes          = $s_max['max_request_bytes'] ?? 524288;
+$s_max['max_request_bytes'] = 16384;
+update_option( 'praisonai_mcp_settings', $s_max );
+$big_req = new \WP_REST_Request( 'POST', '/praisonai-mcp/v1/mcp' );
+$big_req->set_body( str_repeat( 'A', 17000 ) );
+$big_perm = $server->check_mcp_permissions( $big_req );
+pmcp_assert(
+	is_wp_error( $big_perm )
+	&& 'praisonai_mcp_payload_too_large' === $big_perm->get_error_code()
+	&& 413 === (int) ( $big_perm->get_error_data()['status'] ?? 0 ),
+	'v1.0.5: Pre-auth max_request_bytes rejected in check_mcp_permissions() with HTTP 413 before auth'
+);
+$s_max['max_request_bytes'] = $orig_max_bytes;
+update_option( 'praisonai_mcp_settings', $s_max );
+
+// 21j. RFC 7591 DCR (client_secret_expires_at, invalid grant_types/response_types, allowed_scopes) & RFC 8414 metadata.
+$oauth_srv = new OAuth_Server();
+$asm_v105  = OAuth_Server::get_authorization_server_metadata();
+pmcp_assert(
+	isset( $asm_v105['revocation_endpoint_auth_methods_supported'] )
+	&& in_array( 'client_secret_basic', $asm_v105['revocation_endpoint_auth_methods_supported'], true ),
+	'v1.0.5: RFC 8414 metadata includes revocation_endpoint_auth_methods_supported'
+);
+
+$dcr_conf_req = new \WP_REST_Request( 'POST', '/praisonai-mcp/v1/oauth/register' );
+$dcr_conf_req->set_body(
+	wp_json_encode(
+		array(
+			'client_name'                => 'Confidential DCR Client',
+			'redirect_uris'              => array( 'https://claude.ai/api/mcp/auth_callback' ),
+			'token_endpoint_auth_method' => 'client_secret_post',
+		)
+	)
+);
+$dcr_conf_resp = $oauth_srv->rest_dynamic_register( $dcr_conf_req );
+$dcr_conf_data = $dcr_conf_resp->get_data();
+pmcp_assert(
+	201 === $dcr_conf_resp->get_status()
+	&& ! empty( $dcr_conf_data['client_secret'] )
+	&& 0 === ( $dcr_conf_data['client_secret_expires_at'] ?? null ),
+	'v1.0.5: RFC 7591 confidential DCR client receives client_secret_expires_at === 0'
+);
+
+$dcr_scopes = explode( ' ', (string) ( $dcr_conf_data['scope'] ?? '' ) );
+pmcp_assert(
+	in_array( 'mcp:seo', $dcr_scopes, true )
+	&& in_array( 'mcp:woocommerce', $dcr_scopes, true )
+	&& in_array( 'mcp:rest', $dcr_scopes, true )
+	&& ! in_array( 'mcp:admin', $dcr_scopes, true ),
+	'v1.0.5: DCR allowed_scopes includes mcp:seo, mcp:woocommerce, mcp:rest and EXCLUDES mcp:admin'
+);
+
+$dcr_bad_grant = new \WP_REST_Request( 'POST', '/praisonai-mcp/v1/oauth/register' );
+$dcr_bad_grant->set_body(
+	wp_json_encode(
+		array(
+			'client_name'   => 'Bad Grant Client',
+			'redirect_uris' => array( 'https://claude.ai/api/mcp/auth_callback' ),
+			'grant_types'   => array( 'client_credentials' ),
+		)
+	)
+);
+$dcr_bad_grant_resp = $oauth_srv->rest_dynamic_register( $dcr_bad_grant );
+pmcp_assert(
+	400 === $dcr_bad_grant_resp->get_status() && 'invalid_client_metadata' === ( $dcr_bad_grant_resp->get_data()['error'] ?? '' ),
+	'v1.0.5: RFC 7591 DCR rejects unsupported grant_types with HTTP 400'
+);
+
+$dcr_bad_rt = new \WP_REST_Request( 'POST', '/praisonai-mcp/v1/oauth/register' );
+$dcr_bad_rt->set_body(
+	wp_json_encode(
+		array(
+			'client_name'    => 'Bad ResponseType Client',
+			'redirect_uris'  => array( 'https://claude.ai/api/mcp/auth_callback' ),
+			'response_types' => array( 'token' ),
+		)
+	)
+);
+$dcr_bad_rt_resp = $oauth_srv->rest_dynamic_register( $dcr_bad_rt );
+pmcp_assert(
+	400 === $dcr_bad_rt_resp->get_status() && 'invalid_client_metadata' === ( $dcr_bad_rt_resp->get_data()['error'] ?? '' ),
+	'v1.0.5: RFC 7591 DCR rejects unsupported response_types with HTTP 400'
+);
+
+// 21k. RFC 8707 resource mismatch rejected at /oauth/authorize (invalid_target) + uppercase host normalized cleanly.
+$authz_bad_res = new \WP_REST_Request( 'GET', '/praisonai-mcp/v1/oauth/authorize' );
+$authz_bad_res->set_param( 'client_id', $dcr_conf_data['client_id'] );
+$authz_bad_res->set_param( 'redirect_uri', 'https://claude.ai/api/mcp/auth_callback' );
+$authz_bad_res->set_param( 'response_type', 'code' );
+$authz_bad_res->set_param( 'code_challenge', $challenge );
+$authz_bad_res->set_param( 'code_challenge_method', 'S256' );
+$authz_bad_res->set_param( 'state', 'st123' );
+$authz_bad_res->set_param( 'resource', 'https://evil-other-site.example/wp-json/praisonai-mcp/v1/mcp' );
+$authz_bad_resp = $oauth_srv->rest_authorize_redirect( $authz_bad_res );
+$authz_bad_loc  = (string) ( $authz_bad_resp->get_headers()['Location'] ?? '' );
+pmcp_assert(
+	302 === $authz_bad_resp->get_status() && false !== strpos( $authz_bad_loc, 'error=invalid_target' ),
+	'v1.0.5: RFC 8707 resource mismatch rejected at /oauth/authorize with invalid_target'
+);
+
+$norm_upper = OAuth_Server::normalize_resource_uri( 'HTTPS://EXAMPLE.TEST:443/wp-json/praisonai-mcp/v1/mcp/' );
+pmcp_assert(
+	'https://example.test/wp-json/praisonai-mcp/v1/mcp' === $norm_upper
+	&& true === OAuth_Server::validate_authorize_resource( 'HTTPS://EXAMPLE.TEST:443/wp-json/praisonai-mcp/v1/mcp/' ),
+	'v1.0.5: RFC 8707 normalizes uppercase host & default port cleanly'
+);
+
+// 21l. Percent-encoded redirect_uri survives sanitize_redirect_uri() intact.
+$pct_redir = 'https://claude.ai/api/mcp/auth_callback?next=%2Fchat';
+pmcp_assert( $pct_redir === OAuth_Server::sanitize_redirect_uri( $pct_redir ), 'v1.0.5: Percent-encoded redirect_uri survives sanitize_redirect_uri() intact' );
+
+// 21m. match_wellknown_path() accepts exact root & exact MCP path, rejects -evil suffix.
+pmcp_assert(
+	'protected-resource' === OAuth_Server::match_wellknown_path( '/.well-known/oauth-protected-resource' )
+	&& 'protected-resource' === OAuth_Server::match_wellknown_path( '/.well-known/oauth-protected-resource/wp-json/praisonai-mcp/v1/mcp' )
+	&& 'authorization-server' === OAuth_Server::match_wellknown_path( '/.well-known/oauth-authorization-server' )
+	&& null === OAuth_Server::match_wellknown_path( '/.well-known/oauth-protected-resource-evil' )
+	&& null === OAuth_Server::match_wellknown_path( '/.well-known/oauth-protected-resource/wp-json/other/v1/mcp' ),
+	'v1.0.5: match_wellknown_path() matches exact root/MCP paths and rejects spoofed suffixes'
+);
+
+// 21n. Timezone-shifted Asia/Kolkata does not falsely expire valid tokens, approvals, or snapshots.
+$orig_tz = date_default_timezone_get();
+try {
+	date_default_timezone_set( 'Asia/Kolkata' );
+	$tz_pair   = OAuth_Server::issue_token_pair( 1, $dcr_conf_data['client_id'], 'mcp:read' );
+	$tz_verify = OAuth_Server::verify_bearer_token( $tz_pair['access_token'] );
+	pmcp_assert( ! is_wp_error( $tz_verify ) && 1 === (int) ( $tz_verify['user_id'] ?? 0 ), 'v1.0.5: Non-UTC timezone (Asia/Kolkata) does not falsely expire valid OAuth token' );
+
+	wp_set_current_user( 1 );
+	$tz_post  = wp_insert_post( array( 'post_title' => 'TZ Approval Post', 'post_status' => 'draft', 'post_author' => 1 ) );
+	$tz_snap  = Snapshots::capture_post( $tz_post, 'update_post', 1 );
+	$tz_rest  = Snapshots::restore( $tz_snap, 1, $admin_auth );
+	pmcp_assert( ! is_wp_error( $tz_rest ), 'v1.0.5: Non-UTC timezone (Asia/Kolkata) does not falsely expire valid snapshot' );
+
+	$tz_app  = Approvals::create_request( $admin_auth, 'delete_post', array( 'post_id' => $tz_post ) );
+	$tz_exec = Approvals::approve_and_execute( $tz_app['approval_id'] ?? '', 1, 'TZ test approve' );
+	pmcp_assert( ! is_wp_error( $tz_exec ) && 'trash' === get_post( $tz_post )->post_status, 'v1.0.5: Non-UTC timezone (Asia/Kolkata) does not falsely expire valid HITL approval' );
+} finally {
+	date_default_timezone_set( $orig_tz );
+}
+
+// 21o. Prompt Guard depth > 16 fails closed with excessive_nesting.
+$deep_payload = 'leaf';
+for ( $d = 0; $d < 18; $d++ ) {
+	$deep_payload = array( 'nested' => $deep_payload );
+}
+$deep_guard = Prompt_Guard::inspect_arguments( 'create_post', array( 'payload' => $deep_payload ) );
+$deep_rules = is_wp_error( $deep_guard ) ? array_column( (array) ( $deep_guard->get_error_data()['findings'] ?? array() ), 'rule' ) : array();
+pmcp_assert(
+	is_wp_error( $deep_guard ) && in_array( 'excessive_nesting', $deep_rules, true ),
+	'v1.0.5: Prompt Guard depth > 16 fails closed with excessive_nesting'
+);
+
+// 21p. Abilities_Bridge + RBAC enforces ALL capabilities in multi-cap required_capabilities array.
+$s_mc                             = Security::get_settings();
+$s_mc['abilities_bridge_enabled'] = true;
+update_option( 'praisonai_mcp_settings', $s_mc );
+$GLOBALS['pmcp_test_abilities'] = array(
+	'thirdparty/multi-cap' => new \WP_Ability(
+		'thirdparty/multi-cap',
+		array(
+			'description'           => 'Requires both edit_posts and manage_woocommerce',
+			'meta'                  => array(
+				'show_in_rest' => true,
+				'annotations'  => array( 'readonly' => true, 'destructive' => false ),
+			),
+			'required_capabilities' => array( 'edit_posts', 'manage_woocommerce' ),
+		)
+	),
+);
+$mc_tools = Abilities_Bridge::get_imported_ability_tools();
+$mc_tool  = $mc_tools[0] ?? array();
+pmcp_assert(
+	array( 'edit_posts', 'manage_woocommerce' ) === ( $mc_tool['capabilities'] ?? array() )
+	&& is_wp_error( RBAC::can_execute_tool( $mc_tool, $editor_auth ) )
+	&& true === RBAC::can_execute_tool( $mc_tool, $admin_auth ),
+	'v1.0.5: Abilities_Bridge + RBAC enforces ALL capabilities in multi-cap required_capabilities'
+);
+$s_mc['abilities_bridge_enabled'] = false;
+update_option( 'praisonai_mcp_settings', $s_mc );
+$GLOBALS['pmcp_test_abilities'] = array();
+
+// 21q. moderate_comment blocks comment_type = 'order_note' and allows normal 'comment'.
+wp_set_current_user( 1 );
+$mod_order_note = $site_admin->tool_moderate_comment( array( 'comment_id' => 102, 'status' => 'trash' ) );
+$mod_normal_cmt = $site_admin->tool_moderate_comment( array( 'comment_id' => 101, 'status' => 'approve' ) );
+pmcp_assert(
+	is_wp_error( $mod_order_note ) && 'forbidden_comment_type' === $mod_order_note->get_error_code(),
+	'v1.0.5: moderate_comment blocks comment_type="order_note" (forbidden_comment_type)'
+);
+pmcp_assert(
+	! is_wp_error( $mod_normal_cmt ) && 'approve' === ( $mod_normal_cmt['status'] ?? '' ),
+	'v1.0.5: moderate_comment allows normal comment_type="comment"'
+);
+
+// 21r. delete_post_block(block_index: -1) and get_post(post_id: ["x"]) return WP_Error with ZERO PHP warnings.
+$captured_php_warnings = array();
+set_error_handler(
+	static function ( $errno, $errstr ) use ( &$captured_php_warnings ) {
+		$captured_php_warnings[] = "[{$errno}] {$errstr}";
+		return true;
+	}
+);
+$neg_blk_res   = $blocks_tool->tool_delete_post_block( array( 'post_id' => $blk_post_id, 'block_index' => -1 ) );
+$arr_post_res  = $all_tools['get_post']['callback']( array( 'post_id' => array( 'x' ) ) );
+$arr_meta_res  = $all_tools['update_post_meta']['callback']( array( 'post_id' => $blk_post_id, 'meta_key' => array( 'k' ), 'meta_value' => array( 'v' ) ) );
+restore_error_handler();
+pmcp_assert(
+	is_wp_error( $neg_blk_res ) && 'invalid_param' === $neg_blk_res->get_error_code(),
+	'v1.0.5: delete_post_block(block_index: -1) returns WP_Error(invalid_param)'
+);
+pmcp_assert(
+	is_wp_error( $arr_post_res ) && 'invalid_param' === $arr_post_res->get_error_code()
+	&& is_wp_error( $arr_meta_res ) && 'invalid_param' === $arr_meta_res->get_error_code(),
+	'v1.0.5: get_post(post_id: ["x"]) and array meta args return WP_Error(invalid_param)'
+);
+pmcp_assert(
+	empty( $captured_php_warnings ),
+	'v1.0.5: Invalid negative/array tool arguments emit ZERO PHP warnings' . ( empty( $captured_php_warnings ) ? '' : ' (' . implode( '; ', $captured_php_warnings ) . ')' )
+);
+
+// 21s. Native AIOSEO seo_update_post_meta & seo_get_post_meta.
+$aioseo_upd = $server->handle_jsonrpc_message(
+	array(
+		'jsonrpc' => '2.0',
+		'id'      => 2120,
+		'method'  => 'tools/call',
+		'params'  => array(
+			'name'      => 'seo_update_post_meta',
+			'arguments' => array(
+				'post_id'     => $seo_post_id,
+				'provider'    => 'aioseo',
+				'title'       => 'AIOSEO Native Title',
+				'description' => 'AIOSEO Native Meta Description',
+				'robots'      => 'noindex, nofollow',
+			),
+		),
+	),
+	$admin_auth,
+	$v105_sess
+);
+pmcp_assert(
+	'AIOSEO Native Title' === get_post_meta( $seo_post_id, '_aioseo_title', true )
+	&& '1' === get_post_meta( $seo_post_id, '_aioseo_robots_noindex', true ),
+	'v1.0.5: seo_update_post_meta writes native AIOSEO _aioseo_title and _aioseo_robots_noindex'
+);
+$aioseo_get = $server->handle_jsonrpc_message(
+	array(
+		'jsonrpc' => '2.0',
+		'id'      => 2121,
+		'method'  => 'tools/call',
+		'params'  => array(
+			'name'      => 'seo_get_post_meta',
+			'arguments' => array(
+				'post_id'  => $seo_post_id,
+				'provider' => 'aioseo',
+			),
+		),
+	),
+	$admin_auth,
+	$v105_sess
+);
+$aioseo_sc = $aioseo_get['result']['structuredContent'] ?? array();
+pmcp_assert(
+	'AIOSEO Native Title' === ( $aioseo_sc['title'] ?? '' )
+	&& 'noindex' === ( $aioseo_sc['robots'] ?? '' ),
+	'v1.0.5: seo_get_post_meta reads native AIOSEO _aioseo_title and _aioseo_robots_noindex'
+);
+
+// 21t. Snapshots::restore() recreates a permanently deleted (force_delete: true) post cleanly.
+wp_set_current_user( 1 );
+$fd_post_id = wp_insert_post(
+	array(
+		'post_title'   => 'Force Deleted Snapshot Post',
+		'post_content' => 'Content preserved across force_delete',
+		'post_status'  => 'draft',
+		'post_author'  => 1,
+	)
+);
+update_post_meta( $fd_post_id, 'custom_restore_flag', 'yes_intact' );
+$fd_del = $all_tools['delete_post']['callback']( array( 'post_id' => $fd_post_id, 'force_delete' => true ) );
+$fd_sid = (int) ( $fd_del['_snapshot_id'] ?? 0 );
+pmcp_assert( null === get_post( $fd_post_id ) && $fd_sid > 0, 'v1.0.5: delete_post(force_delete: true) removes post and captures snapshot' );
+$fd_restore = Snapshots::restore( $fd_sid, 1, $admin_auth );
+$fd_new_id  = (int) ( $fd_restore['post_id'] ?? 0 );
+$fd_new_p   = $fd_new_id > 0 ? get_post( $fd_new_id ) : null;
+pmcp_assert(
+	! is_wp_error( $fd_restore )
+	&& ! empty( $fd_restore['recreated'] )
+	&& $fd_new_p instanceof \WP_Post
+	&& 'Force Deleted Snapshot Post' === $fd_new_p->post_title
+	&& 'Content preserved across force_delete' === $fd_new_p->post_content
+	&& 'yes_intact' === get_post_meta( $fd_new_id, 'custom_restore_flag', true ),
+	'v1.0.5: Snapshots::restore() recreates permanently deleted post with content & meta intact'
+);
+
+// 21u. praisonai_mcp_wpmu_drop_tables() appends all 5 custom tables with target blog prefix.
+$dropped_tables = praisonai_mcp_wpmu_drop_tables( array( 'wp_7_existing_table' ), 7 );
+pmcp_assert(
+	in_array( 'wp_7_existing_table', $dropped_tables, true )
+	&& in_array( 'wp_7_praisonai_mcp_oauth_clients', $dropped_tables, true )
+	&& in_array( 'wp_7_praisonai_mcp_tokens', $dropped_tables, true )
+	&& in_array( 'wp_7_praisonai_mcp_audit_logs', $dropped_tables, true )
+	&& in_array( 'wp_7_praisonai_mcp_approvals', $dropped_tables, true )
+	&& in_array( 'wp_7_praisonai_mcp_snapshots', $dropped_tables, true ),
+	'v1.0.5: praisonai_mcp_wpmu_drop_tables() preserves existing tables and appends all 5 custom tables'
+);
+
+OAuth_Server::revoke_token_by_id( $v105_pat['id'] );
+OAuth_Server::revoke_token_by_id( $v105_ro['id'] );
+unset( $_SERVER['REMOTE_ADDR'] );
 
 echo "\n=== Results: {$passed} passed, {$failed} failed ===\n";
 exit( $failed > 0 ? 1 : 0 );

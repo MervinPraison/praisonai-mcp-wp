@@ -28,7 +28,7 @@ jobs:
       main_file: ${{ steps.meta.outputs.main_file }}
       assets_dir: ${{ steps.meta.outputs.assets_dir }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: shivammathur/setup-php@v2
         with:
@@ -110,7 +110,7 @@ jobs:
         uses: WordPress/plugin-check-action@v1
         with:
           build-dir: ./build/praisonai-mcp
-          strict: 'false'
+          strict: 'true'
 
   deploy:
     name: Deploy to WordPress.org & Publish Release
@@ -120,7 +120,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Check SVN credentials presence
         id: svn_check
@@ -173,19 +173,32 @@ jobs:
           ZIP_PATH="${{ steps.wporg.outputs.zip-path || steps.wporg_assets.outputs.zip-path }}"
           echo "path=$ZIP_PATH" >> "$GITHUB_OUTPUT"
 
+      - name: Build fallback release ZIP when SVN deploy is skipped
+        id: fallback_zip
+        if: (github.event_name == 'push' || !inputs.dry_run) && steps.zip.outputs.path == ''
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          set -euo pipefail
+          rm -rf "./build/praisonai-mcp" "./praisonai-mcp-${VERSION}.zip"
+          mkdir -p "./build/praisonai-mcp"
+          rsync -rc --exclude-from=.distignore ./ "./build/praisonai-mcp/"
+          (cd build && zip -rq "../praisonai-mcp-${VERSION}.zip" praisonai-mcp)
+          echo "path=./praisonai-mcp-${VERSION}.zip" >> "$GITHUB_OUTPUT"
+
       - name: Upload ZIP artifact
-        if: steps.zip.outputs.path != ''
-        uses: actions/upload-artifact@v4
+        if: steps.zip.outputs.path != '' || steps.fallback_zip.outputs.path != ''
+        uses: actions/upload-artifact@v7
         with:
           name: praisonai-mcp-${{ needs.preflight.outputs.version }}
-          path: ${{ steps.zip.outputs.path }}
+          path: ${{ steps.zip.outputs.path || steps.fallback_zip.outputs.path }}
 
       - name: Publish GitHub Release with byte-identical ZIP
-        if: github.event_name == 'push' && steps.zip.outputs.path != ''
+        if: github.event_name == 'push' && (steps.zip.outputs.path != '' || steps.fallback_zip.outputs.path != '')
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-          ZIP_PATH: ${{ steps.zip.outputs.path }}
+          ZIP_PATH: ${{ steps.zip.outputs.path || steps.fallback_zip.outputs.path }}
         run: |
           set -euo pipefail
           if gh release view "$TAG" >/dev/null 2>&1; then

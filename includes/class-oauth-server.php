@@ -136,16 +136,16 @@ class OAuth_Server {
 	}
 
 	/**
-	 * Serve RFC 9728 / RFC 8414 well-known metadata early on init so it works even before rewrite flush
-	 * and across Apache/Nginx/Valet front-controller setups (including subdirectory installs).
+	 * Match a request URI against RFC 9728 / RFC 8414 well-known discovery paths.
+	 *
+	 * @param string $request_uri Raw REQUEST_URI value.
+	 * @return string|null 'protected-resource', 'authorization-server', or null if not matched.
 	 */
-	public function maybe_serve_wellknown_early() {
-		if ( empty( $_SERVER['REQUEST_URI'] ) ) {
-			return;
-		}
-		$raw_path  = (string) wp_parse_url( sanitize_text_field( wp_unslash( $_SERVER['REQUEST_URI'] ) ), PHP_URL_PATH );
+	public static function match_wellknown_path( $request_uri ) {
+		$raw_path  = (string) wp_parse_url( Security::string_arg( $request_uri ), PHP_URL_PATH );
 		$req_path  = rtrim( $raw_path, '/' );
 		$home_path = rtrim( (string) wp_parse_url( home_url(), PHP_URL_PATH ), '/' );
+		$mcp_path  = rtrim( (string) wp_parse_url( rest_url( PRAISONAI_MCP_REST_NAMESPACE . '/mcp' ), PHP_URL_PATH ), '/' );
 
 		if ( '' !== $home_path && 0 === strpos( $req_path, $home_path . '/' ) ) {
 			$rel_path = substr( $req_path, strlen( $home_path ) );
@@ -153,11 +153,51 @@ class OAuth_Server {
 			$rel_path = $req_path;
 		}
 
-		if ( 0 === strpos( $rel_path, '/.well-known/oauth-protected-resource' ) ) {
-			$this->serve_wellknown_response( 'protected-resource' );
+		if ( '' !== $home_path && 0 === strpos( $mcp_path, $home_path . '/' ) ) {
+			$mcp_rel_path = substr( $mcp_path, strlen( $home_path ) );
+		} else {
+			$mcp_rel_path = $mcp_path;
 		}
-		if ( '/.well-known/oauth-authorization-server' === $rel_path ) {
-			$this->serve_wellknown_response( 'authorization-server' );
+
+		$prm_paths = array(
+			'/.well-known/oauth-protected-resource',
+		);
+		if ( '' !== $mcp_path ) {
+			$prm_paths[] = '/.well-known/oauth-protected-resource' . $mcp_path;
+		}
+		if ( '' !== $mcp_rel_path && $mcp_rel_path !== $mcp_path ) {
+			$prm_paths[] = '/.well-known/oauth-protected-resource' . $mcp_rel_path;
+		}
+
+		if ( in_array( $req_path, $prm_paths, true ) || in_array( $rel_path, $prm_paths, true ) ) {
+			return 'protected-resource';
+		}
+
+		$asm_paths = array(
+			'/.well-known/oauth-authorization-server',
+		);
+		if ( '' !== $home_path ) {
+			$asm_paths[] = '/.well-known/oauth-authorization-server' . $home_path;
+		}
+
+		if ( in_array( $req_path, $asm_paths, true ) || in_array( $rel_path, $asm_paths, true ) ) {
+			return 'authorization-server';
+		}
+
+		return null;
+	}
+
+	/**
+	 * Serve RFC 9728 / RFC 8414 well-known metadata early on init so it works even before rewrite flush
+	 * and across Apache/Nginx/Valet front-controller setups (including subdirectory installs).
+	 */
+	public function maybe_serve_wellknown_early() {
+		if ( empty( $_SERVER['REQUEST_URI'] ) ) {
+			return;
+		}
+		$which = self::match_wellknown_path( sanitize_text_field( wp_unslash( $_SERVER['REQUEST_URI'] ) ) );
+		if ( null !== $which ) {
+			$this->serve_wellknown_response( $which );
 		}
 	}
 
@@ -209,12 +249,22 @@ class OAuth_Server {
 			status_header( 204 );
 			header( 'Allow: GET, HEAD, OPTIONS' );
 			Security::send_raw_security_headers();
+			if ( ! headers_sent() ) {
+				header( 'Access-Control-Allow-Origin: *' );
+				header( 'Access-Control-Allow-Methods: GET, HEAD, OPTIONS' );
+				header( 'Access-Control-Allow-Headers: Accept, Content-Type, MCP-Protocol-Version' );
+			}
 			exit;
 		}
 
 		status_header( 200 );
 		header( 'Content-Type: application/json; charset=utf-8' );
 		Security::send_raw_security_headers( array(), 'public, max-age=300' );
+		if ( ! headers_sent() ) {
+			header( 'Access-Control-Allow-Origin: *' );
+			header( 'Access-Control-Allow-Methods: GET, HEAD, OPTIONS' );
+			header( 'Access-Control-Allow-Headers: Accept, Content-Type, MCP-Protocol-Version' );
+		}
 
 		if ( 'HEAD' !== $method ) {
 			$doc = ( 'protected-resource' === $which )
@@ -325,7 +375,8 @@ class OAuth_Server {
 			'response_types_supported'              => array( 'code' ),
 			'grant_types_supported'                 => array( 'authorization_code', 'refresh_token' ),
 			'code_challenge_methods_supported'      => array( 'S256' ),
-			'token_endpoint_auth_methods_supported' => array( 'none', 'client_secret_post', 'client_secret_basic' ),
+			'token_endpoint_auth_methods_supported'      => array( 'none', 'client_secret_post', 'client_secret_basic' ),
+			'revocation_endpoint_auth_methods_supported' => array( 'none', 'client_secret_post', 'client_secret_basic' ),
 			'scopes_supported'                      => self::get_supported_scopes(),
 			'authorization_response_iss_parameter_supported' => true,
 			'client_id_metadata_document_supported' => ! empty( $settings['oauth_allow_cimd'] ),
@@ -341,9 +392,10 @@ class OAuth_Server {
 	/**
 	 * REST callback: Protected Resource Metadata.
 	 *
+	 * @param \WP_REST_Request|null $request Optional REST request.
 	 * @return \WP_REST_Response
 	 */
-	public function rest_protected_resource() {
+	public function rest_protected_resource( $request = null ) {
 		$access = self::check_oauth_endpoint_access( true );
 		if ( is_wp_error( $access ) ) {
 			$status = (int) ( $access->get_error_data()['status'] ?? 403 );
@@ -354,18 +406,21 @@ class OAuth_Server {
 						'error_description' => $access->get_error_message(),
 					),
 					$status
-				)
+				),
+				array(),
+				$request
 			);
 		}
-		return Security::apply_security_headers( new \WP_REST_Response( self::get_protected_resource_metadata(), 200 ) );
+		return Security::apply_security_headers( new \WP_REST_Response( self::get_protected_resource_metadata(), 200 ), array(), $request );
 	}
 
 	/**
 	 * REST callback: Authorization Server Metadata.
 	 *
+	 * @param \WP_REST_Request|null $request Optional REST request.
 	 * @return \WP_REST_Response
 	 */
-	public function rest_authorization_server() {
+	public function rest_authorization_server( $request = null ) {
 		$access = self::check_oauth_endpoint_access( true );
 		if ( is_wp_error( $access ) ) {
 			$status = (int) ( $access->get_error_data()['status'] ?? 403 );
@@ -376,10 +431,12 @@ class OAuth_Server {
 						'error_description' => $access->get_error_message(),
 					),
 					$status
-				)
+				),
+				array(),
+				$request
 			);
 		}
-		return Security::apply_security_headers( new \WP_REST_Response( self::get_authorization_server_metadata(), 200 ) );
+		return Security::apply_security_headers( new \WP_REST_Response( self::get_authorization_server_metadata(), 200 ), array(), $request );
 	}
 
 	/**
@@ -456,11 +513,12 @@ class OAuth_Server {
 			);
 		}
 
-		$body          = (array) $request->get_json_params();
-		$client_name   = sanitize_text_field( (string) ( $body['client_name'] ?? 'MCP Client' ) );
+		$raw_body      = $request->get_json_params();
+		$body          = is_array( $raw_body ) ? $raw_body : array();
+		$client_name   = sanitize_text_field( Security::string_arg( $body['client_name'] ?? 'MCP Client', 'MCP Client' ) );
 		$client_name   = '' !== $client_name ? substr( $client_name, 0, 120 ) : 'MCP Client';
 		$redirect_uris = isset( $body['redirect_uris'] ) && is_array( $body['redirect_uris'] ) ? $body['redirect_uris'] : array();
-		$auth_method   = sanitize_text_field( (string) ( $body['token_endpoint_auth_method'] ?? 'none' ) );
+		$auth_method   = sanitize_text_field( Security::string_arg( $body['token_endpoint_auth_method'] ?? 'none', 'none' ) );
 
 		if ( ! in_array( $auth_method, array( 'none', 'client_secret_post', 'client_secret_basic' ), true ) ) {
 			return Security::apply_security_headers(
@@ -471,8 +529,81 @@ class OAuth_Server {
 					),
 					400
 				),
-				$rl
+				$rl,
+				$request
 			);
+		}
+
+		$supported_grants = array( 'authorization_code', 'refresh_token' );
+		$validated_grants = $supported_grants;
+		if ( array_key_exists( 'grant_types', $body ) && null !== $body['grant_types'] ) {
+			if ( ! is_array( $body['grant_types'] ) || empty( $body['grant_types'] ) ) {
+				return Security::apply_security_headers(
+					new \WP_REST_Response(
+						array(
+							'error'             => 'invalid_client_metadata',
+							'error_description' => 'Invalid grant_types metadata: must be a non-empty array of supported grant types.',
+						),
+						400
+					),
+					$rl,
+					$request
+				);
+			}
+			$validated_grants = array();
+			foreach ( $body['grant_types'] as $gt ) {
+				if ( ! is_string( $gt ) || ! in_array( $gt, $supported_grants, true ) ) {
+					return Security::apply_security_headers(
+						new \WP_REST_Response(
+							array(
+								'error'             => 'invalid_client_metadata',
+								'error_description' => 'Unsupported grant_types. Supported values: authorization_code, refresh_token.',
+							),
+							400
+						),
+						$rl,
+						$request
+					);
+				}
+				$validated_grants[] = $gt;
+			}
+			$validated_grants = array_values( array_unique( $validated_grants ) );
+		}
+
+		$supported_responses = array( 'code' );
+		$validated_responses = $supported_responses;
+		if ( array_key_exists( 'response_types', $body ) && null !== $body['response_types'] ) {
+			if ( ! is_array( $body['response_types'] ) || empty( $body['response_types'] ) ) {
+				return Security::apply_security_headers(
+					new \WP_REST_Response(
+						array(
+							'error'             => 'invalid_client_metadata',
+							'error_description' => 'Invalid response_types metadata: must be a non-empty array of supported response types.',
+						),
+						400
+					),
+					$rl,
+					$request
+				);
+			}
+			$validated_responses = array();
+			foreach ( $body['response_types'] as $rt ) {
+				if ( ! is_string( $rt ) || ! in_array( $rt, $supported_responses, true ) ) {
+					return Security::apply_security_headers(
+						new \WP_REST_Response(
+							array(
+								'error'             => 'invalid_client_metadata',
+								'error_description' => 'Unsupported response_types. Supported value: code.',
+							),
+							400
+						),
+						$rl,
+						$request
+					);
+				}
+				$validated_responses[] = $rt;
+			}
+			$validated_responses = array_values( array_unique( $validated_responses ) );
 		}
 
 		$validated_uris = self::validate_redirect_uris( $redirect_uris );
@@ -485,18 +616,20 @@ class OAuth_Server {
 					),
 					400
 				),
-				$rl
+				$rl,
+				$request
 			);
 		}
 
-		// Do not grant mcp:admin by default on dynamically registered clients.
-		$client = self::create_client(
+		// Allow non-admin capability-bounded scopes by default on DCR clients (mcp:admin stays excluded).
+		$default_dcr_scopes = array( 'mcp:read', 'mcp:write', 'mcp:seo', 'mcp:woocommerce', 'mcp:rest' );
+		$client             = self::create_client(
 			array(
 				'client_name'       => $client_name,
 				'redirect_uris'     => $validated_uris,
 				'client_type'       => ( 'none' === $auth_method ) ? 'public' : 'confidential',
 				'registration_type' => 'dcr',
-				'allowed_scopes'    => array( 'mcp:read', 'mcp:write' ),
+				'allowed_scopes'    => $default_dcr_scopes,
 			)
 		);
 
@@ -504,12 +637,13 @@ class OAuth_Server {
 			return Security::apply_security_headers(
 				new \WP_REST_Response(
 					array(
-						'error' => 'server_error',
+						'error'             => 'server_error',
 						'error_description' => $client->get_error_message(),
 					),
 					500
 				),
-				$rl
+				$rl,
+				$request
 			);
 		}
 
@@ -517,17 +651,57 @@ class OAuth_Server {
 			'client_id'                  => $client['client_id'],
 			'client_name'                => $client['client_name'],
 			'redirect_uris'              => $client['redirect_uris'],
-			'grant_types'                => array( 'authorization_code', 'refresh_token' ),
-			'response_types'             => array( 'code' ),
+			'grant_types'                => $validated_grants,
+			'response_types'             => $validated_responses,
 			'token_endpoint_auth_method' => $auth_method,
-			'scope'                      => 'mcp:read mcp:write',
+			'scope'                      => implode( ' ', $default_dcr_scopes ),
 			'client_id_issued_at'        => time(),
 		);
 		if ( ! empty( $client['client_secret'] ) ) {
-			$payload['client_secret'] = $client['client_secret'];
+			$payload['client_secret']            = $client['client_secret'];
+			$payload['client_secret_expires_at'] = 0;
 		}
 
-		return Security::apply_security_headers( new \WP_REST_Response( $payload, 201 ), $rl );
+		return Security::apply_security_headers( new \WP_REST_Response( $payload, 201 ), $rl, $request );
+	}
+
+	/**
+	 * Normalize an RFC 8707 resource URI per RFC 3986 (lowercase scheme & host, strip default port and trailing slash).
+	 *
+	 * @param mixed $uri Raw resource URI.
+	 * @return string Normalized URI or '' if invalid/empty.
+	 */
+	public static function normalize_resource_uri( $uri ) {
+		$uri = trim( Security::string_arg( $uri ) );
+		if ( '' === $uri ) {
+			return '';
+		}
+		$parts = wp_parse_url( $uri );
+		if ( ! is_array( $parts ) || empty( $parts['scheme'] ) || empty( $parts['host'] ) ) {
+			return '';
+		}
+		if ( isset( $parts['fragment'] ) || isset( $parts['user'] ) || isset( $parts['pass'] ) ) {
+			return '';
+		}
+		$scheme = strtolower( (string) $parts['scheme'] );
+		if ( ! in_array( $scheme, array( 'http', 'https' ), true ) ) {
+			return '';
+		}
+		$host = strtolower( (string) $parts['host'] );
+		$norm = $scheme . '://' . $host;
+		if ( isset( $parts['port'] ) ) {
+			$port = (int) $parts['port'];
+			if ( ! ( ( 'http' === $scheme && 80 === $port ) || ( 'https' === $scheme && 443 === $port ) ) ) {
+				$norm .= ':' . $port;
+			}
+		}
+		if ( isset( $parts['path'] ) ) {
+			$norm .= $parts['path'];
+		}
+		if ( isset( $parts['query'] ) && '' !== $parts['query'] ) {
+			$norm .= '?' . $parts['query'];
+		}
+		return untrailingslashit( $norm );
 	}
 
 	/**
@@ -535,11 +709,11 @@ class OAuth_Server {
 	 * Accepts HTTPS with host, loopback HTTP (localhost/127.0.0.1/[::1]), or valid custom desktop schemes (scheme://...).
 	 * Blocks control chars, whitespace, quotes, angle brackets, fragments, userinfo, and dangerous schemes.
 	 *
-	 * @param string $uri Raw redirect URI.
+	 * @param mixed $uri Raw redirect URI.
 	 * @return string Clean redirect URI, or '' if invalid.
 	 */
 	public static function sanitize_redirect_uri( $uri ) {
-		$uri = trim( (string) $uri );
+		$uri = trim( Security::string_arg( $uri ) );
 		if ( '' === $uri || strlen( $uri ) > 500 ) {
 			return '';
 		}
@@ -692,7 +866,7 @@ class OAuth_Server {
 	public static function resolve_client( $client_id, $allow_cimd_fetch = null ) {
 		global $wpdb;
 
-		$client_id = trim( (string) $client_id );
+		$client_id = trim( Security::string_arg( $client_id ) );
 		if ( '' === $client_id ) {
 			return new \WP_Error( 'invalid_client', __( 'Missing client_id.', 'praisonai-mcp' ) );
 		}
@@ -762,6 +936,7 @@ class OAuth_Server {
 		if ( 0 !== stripos( $auth_hdr, 'basic ' ) ) {
 			return null;
 		}
+		// phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- RFC 6749 HTTP Basic client authentication.
 		$decoded = base64_decode( substr( $auth_hdr, 6 ), true );
 		if ( ! is_string( $decoded ) || false === strpos( $decoded, ':' ) ) {
 			return null;
@@ -797,7 +972,7 @@ class OAuth_Server {
 			return true;
 		}
 
-		$provided = (string) $request->get_param( 'client_secret' );
+		$provided = Security::string_arg( $request->get_param( 'client_secret' ) );
 		if ( '' === $provided && is_array( $basic ) ) {
 			$provided = (string) $basic['client_secret'];
 		}
@@ -858,7 +1033,7 @@ class OAuth_Server {
 			return $uris;
 		}
 
-		$client_name = sanitize_text_field( (string) ( $data['client_name'] ?? wp_parse_url( $client_url, PHP_URL_HOST ) ) );
+		$client_name = sanitize_text_field( Security::string_arg( $data['client_name'] ?? wp_parse_url( $client_url, PHP_URL_HOST ) ) );
 		$client_name = '' !== $client_name ? substr( $client_name, 0, 120 ) : 'CIMD Client';
 
 		// Do not grant mcp:admin by default on CIMD clients; persist to DB only on POST consent approve.
@@ -879,10 +1054,11 @@ class OAuth_Server {
 	}
 
 	/**
-	 * REST endpoint /oauth/authorize -> renders WordPress-authenticated OAuth 2.1 consent page.
+	 * REST endpoint /oauth/authorize -> validates client/redirect_uri first per RFC 6749 §4.1.2.1,
+	 * redirects downstream parameter errors back to redirect_uri, and routes valid requests to consent.
 	 *
 	 * @param \WP_REST_Request $request Request.
-	 * @return \WP_REST_Response|void
+	 * @return \WP_REST_Response
 	 */
 	public function rest_authorize_redirect( $request ) {
 		$access = self::check_oauth_endpoint_access( true );
@@ -895,33 +1071,95 @@ class OAuth_Server {
 						'error_description' => $access->get_error_message(),
 					),
 					$status
-				)
+				),
+				array(),
+				$request
 			);
 		}
 
-		$raw_scope = (string) $request->get_param( 'scope' );
-		$params    = array(
-			'client_id'             => sanitize_text_field( (string) $request->get_param( 'client_id' ) ),
-			'redirect_uri'          => self::sanitize_redirect_uri( (string) $request->get_param( 'redirect_uri' ) ),
-			'response_type'         => sanitize_text_field( (string) $request->get_param( 'response_type' ) ),
+		$raw_scope    = Security::string_arg( $request->get_param( 'scope' ) );
+		$raw_resource = trim( Security::string_arg( $request->get_param( 'resource' ) ) );
+		$params       = array(
+			'client_id'             => sanitize_text_field( Security::string_arg( $request->get_param( 'client_id' ) ) ),
+			'redirect_uri'          => self::sanitize_redirect_uri( Security::string_arg( $request->get_param( 'redirect_uri' ) ) ),
+			'response_type'         => sanitize_text_field( Security::string_arg( $request->get_param( 'response_type' ) ) ),
 			'scope'                 => sanitize_text_field( '' !== $raw_scope ? $raw_scope : 'mcp:read mcp:write' ),
-			'state'                 => sanitize_text_field( (string) $request->get_param( 'state' ) ),
-			'code_challenge'        => sanitize_text_field( (string) $request->get_param( 'code_challenge' ) ),
-			'code_challenge_method' => sanitize_text_field( (string) $request->get_param( 'code_challenge_method' ) ),
-			'resource'              => esc_url_raw( (string) $request->get_param( 'resource' ) ),
+			'state'                 => sanitize_text_field( Security::string_arg( $request->get_param( 'state' ) ) ),
+			'code_challenge'        => sanitize_text_field( Security::string_arg( $request->get_param( 'code_challenge' ) ) ),
+			'code_challenge_method' => sanitize_text_field( Security::string_arg( $request->get_param( 'code_challenge_method' ) ) ),
+			'resource'              => $raw_resource,
 		);
 
-		$pkce = self::validate_authorize_pkce( $params );
-		if ( is_wp_error( $pkce ) ) {
+		$settings     = Security::get_settings();
+		$is_cimd_id   = ! empty( $settings['oauth_allow_cimd'] ) && 0 === strpos( $params['client_id'], 'https://' );
+		$is_logged_in = is_user_logged_in();
+
+		// 1. Validate client_id and redirect_uri FIRST (RFC 6749 §4.1.2.1).
+		// Defer outbound CIMD fetch until after WordPress login to keep SSRF fetch admin-gated.
+		$client = self::resolve_client( $params['client_id'], $is_logged_in );
+		if ( is_wp_error( $client ) ) {
+			if ( ! $is_logged_in && $is_cimd_id && '' !== $params['redirect_uri'] ) {
+				$consent_url = add_query_arg(
+					array_merge( array( 'page' => 'praisonai-mcp-oauth-consent' ), $params ),
+					admin_url( 'admin.php' )
+				);
+				$login_resp  = new \WP_REST_Response( null, 302 );
+				$login_resp->header( 'Location', wp_login_url( $consent_url ) );
+				return Security::apply_security_headers( $login_resp, array(), $request );
+			}
+
+			$err_code = $client->get_error_code();
+			$status   = 'forbidden' === $err_code ? 403 : 400;
 			return Security::apply_security_headers(
 				new \WP_REST_Response(
 					array(
-						'error'             => 'invalid_request',
-						'error_description' => $pkce->get_error_message(),
+						'error'             => in_array( $err_code, array( 'invalid_client', 'invalid_redirect_uri', 'invalid_request' ), true ) ? $err_code : 'invalid_client',
+						'error_description' => $client->get_error_message(),
+					),
+					$status
+				),
+				array(),
+				$request
+			);
+		}
+
+		if ( '' === $params['redirect_uri'] || ! in_array( $params['redirect_uri'], (array) $client['redirect_uris'], true ) ) {
+			return Security::apply_security_headers(
+				new \WP_REST_Response(
+					array(
+						'error'             => 'invalid_redirect_uri',
+						'error_description' => __( 'redirect_uri does not match registered client URIs.', 'praisonai-mcp' ),
 					),
 					400
-				)
+				),
+				array(),
+				$request
 			);
+		}
+
+		// 2. Client & redirect_uri are verified: redirect downstream parameter errors to redirect_uri (RFC 6749 §4.1.2.1).
+		$downstream_err = self::validate_authorize_downstream( $params, $client, $raw_scope );
+		if ( is_wp_error( $downstream_err ) ) {
+			$issuer         = untrailingslashit( home_url() );
+			$non_empty_arg  = static function ( $v ) {
+				return '' !== (string) $v;
+			};
+			$error_redirect = add_query_arg(
+				array_filter(
+					array(
+						'error'             => $downstream_err->get_error_code(),
+						'error_description' => $downstream_err->get_error_message(),
+						'state'             => $params['state'],
+						'iss'               => $issuer,
+					),
+					$non_empty_arg
+				),
+				$params['redirect_uri']
+			);
+			$error_redirect = (string) preg_replace( '/[\r\n\0]/', '', $error_redirect );
+			$err_resp       = new \WP_REST_Response( null, 302 );
+			$err_resp->header( 'Location', $error_redirect );
+			return Security::apply_security_headers( $err_resp, array(), $request );
 		}
 
 		$consent_url = add_query_arg(
@@ -929,27 +1167,76 @@ class OAuth_Server {
 			admin_url( 'admin.php' )
 		);
 
-		// Defer CIMD client resolution (and any external fetch) until after WordPress login.
-		if ( ! is_user_logged_in() ) {
-			wp_safe_redirect( wp_login_url( $consent_url ) );
-			exit;
+		$target   = $is_logged_in ? $consent_url : wp_login_url( $consent_url );
+		$redirect = new \WP_REST_Response( null, 302 );
+		$redirect->header( 'Location', $target );
+		return Security::apply_security_headers( $redirect, array(), $request );
+	}
+
+	/**
+	 * Validate downstream authorization request parameters (PKCE, response_type, scope, RFC 8707 resource)
+	 * after client_id and redirect_uri have already been verified.
+	 *
+	 * @param array  $params    Authorization request parameters.
+	 * @param array  $client    Resolved client record.
+	 * @param string $raw_scope Raw requested scope string (empty if omitted).
+	 * @return true|\WP_Error
+	 */
+	private static function validate_authorize_downstream( $params, $client, $raw_scope = '' ) {
+		$pkce = self::validate_authorize_pkce( $params );
+		if ( is_wp_error( $pkce ) ) {
+			return $pkce;
 		}
 
-		$validation = self::validate_authorize_params( $params );
-		if ( is_wp_error( $validation ) ) {
-			return Security::apply_security_headers(
-				new \WP_REST_Response(
-					array(
-						'error'             => 'invalid_request',
-						'error_description' => $validation->get_error_message(),
-					),
-					400
-				)
+		$resource_err = self::validate_authorize_resource( $params['resource'] ?? '' );
+		if ( is_wp_error( $resource_err ) ) {
+			return $resource_err;
+		}
+
+		$raw_scope_trimmed = trim( Security::string_arg( $raw_scope ) );
+		if ( '' !== $raw_scope_trimmed ) {
+			$supported      = self::get_supported_scopes();
+			$client_raw     = preg_split( '/\s+/', trim( Security::string_arg( $client['allowed_scopes'] ?? '' ) ) );
+			$client_allowed = array_values( array_intersect( $supported, is_array( $client_raw ) ? $client_raw : array() ) );
+			if ( empty( $client_allowed ) ) {
+				$client_allowed = array( 'mcp:read' );
+			}
+			$req_scopes = preg_split( '/\s+/', $raw_scope_trimmed );
+			$req_scopes = is_array( $req_scopes ) ? array_values( array_filter( $req_scopes ) ) : array();
+			$matched    = array_values( array_intersect( $client_allowed, $req_scopes ) );
+			if ( empty( $matched ) ) {
+				return new \WP_Error(
+					'invalid_scope',
+					__( 'Requested OAuth scope is not supported or not permitted for this client.', 'praisonai-mcp' ),
+					array( 'status' => 400 )
+				);
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * Validate optional RFC 8707 resource indicator against the canonical MCP endpoint URL.
+	 *
+	 * @param mixed $resource_uri Raw resource indicator parameter.
+	 * @return true|\WP_Error
+	 */
+	public static function validate_authorize_resource( $resource_uri ) {
+		$raw_resource = trim( Security::string_arg( $resource_uri ) );
+		if ( '' === $raw_resource ) {
+			return true;
+		}
+		$expected = self::normalize_resource_uri( rest_url( PRAISONAI_MCP_REST_NAMESPACE . '/mcp' ) );
+		$provided = self::normalize_resource_uri( $raw_resource );
+		if ( '' === $provided || $provided !== $expected ) {
+			return new \WP_Error(
+				'invalid_target',
+				__( 'Invalid RFC 8707 resource indicator. Must match this MCP server endpoint.', 'praisonai-mcp' ),
+				array( 'status' => 400 )
 			);
 		}
-
-		wp_safe_redirect( $consent_url );
-		exit;
+		return true;
 	}
 
 	/**
@@ -960,11 +1247,11 @@ class OAuth_Server {
 	 * @return true|\WP_Error
 	 */
 	public static function validate_authorize_pkce( $params ) {
-		if ( 'code' !== ( $params['response_type'] ?? '' ) ) {
+		if ( 'code' !== Security::string_arg( $params['response_type'] ?? '' ) ) {
 			return new \WP_Error( 'unsupported_response_type', __( 'Only response_type=code is supported.', 'praisonai-mcp' ) );
 		}
-		$method    = (string) ( $params['code_challenge_method'] ?? '' );
-		$challenge = (string) ( $params['code_challenge'] ?? '' );
+		$method    = Security::string_arg( $params['code_challenge_method'] ?? '' );
+		$challenge = Security::string_arg( $params['code_challenge'] ?? '' );
 		if ( 'S256' !== $method || ! preg_match( '/^[A-Za-z0-9\-_]{43}$/', $challenge ) ) {
 			return new \WP_Error( 'invalid_request', __( 'OAuth 2.1 requires PKCE with code_challenge_method=S256 and a valid 43-character base64url code_challenge.', 'praisonai-mcp' ) );
 		}
@@ -980,13 +1267,13 @@ class OAuth_Server {
 	 */
 	public static function intersect_client_scopes( $requested_scopes, $client ) {
 		$supported      = self::get_supported_scopes();
-		$client_raw     = preg_split( '/\s+/', trim( (string) ( $client['allowed_scopes'] ?? '' ) ) );
+		$client_raw     = preg_split( '/\s+/', trim( Security::string_arg( $client['allowed_scopes'] ?? '' ) ) );
 		$client_allowed = array_values( array_intersect( $supported, is_array( $client_raw ) ? $client_raw : array() ) );
 		if ( empty( $client_allowed ) ) {
 			$client_allowed = array( 'mcp:read' );
 		}
 
-		$requested = preg_split( '/\s+/', trim( (string) $requested_scopes ) );
+		$requested = preg_split( '/\s+/', trim( Security::string_arg( $requested_scopes ) ) );
 		$granted   = array_values( array_intersect( $client_allowed, is_array( $requested ) ? $requested : array() ) );
 		if ( empty( $granted ) ) {
 			$granted = array( 'mcp:read' );
@@ -995,7 +1282,7 @@ class OAuth_Server {
 	}
 
 	/**
-	 * Validate OAuth 2.1 authorization request parameters (PKCE S256 mandatory).
+	 * Validate OAuth 2.1 authorization request parameters (PKCE S256 & RFC 8707 resource mandatory).
 	 *
 	 * @param array $params Request parameters.
 	 * @return array|\WP_Error Resolved client record or WP_Error.
@@ -1011,9 +1298,14 @@ class OAuth_Server {
 			return $client;
 		}
 
-		$redirect_uri = self::sanitize_redirect_uri( (string) ( $params['redirect_uri'] ?? '' ) );
+		$redirect_uri = self::sanitize_redirect_uri( Security::string_arg( $params['redirect_uri'] ?? '' ) );
 		if ( '' === $redirect_uri || ! in_array( $redirect_uri, (array) $client['redirect_uris'], true ) ) {
 			return new \WP_Error( 'invalid_redirect_uri', __( 'redirect_uri does not match registered client URIs.', 'praisonai-mcp' ) );
+		}
+
+		$resource_err = self::validate_authorize_resource( $params['resource'] ?? '' );
+		if ( is_wp_error( $resource_err ) ) {
+			return $resource_err;
 		}
 
 		return $client;
@@ -1039,15 +1331,17 @@ class OAuth_Server {
 
 		check_admin_referer( 'praisonai_mcp_oauth_consent_action', 'praisonai_mcp_oauth_nonce' );
 
-		$params = array(
-			'client_id'             => sanitize_text_field( wp_unslash( $_POST['client_id'] ?? '' ) ),
-			'redirect_uri'          => self::sanitize_redirect_uri( sanitize_text_field( wp_unslash( $_POST['redirect_uri'] ?? '' ) ) ),
+		$raw_post_resource = isset( $_POST['resource'] ) && is_scalar( $_POST['resource'] ) ? trim( (string) wp_unslash( $_POST['resource'] ) ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Validated by self::validate_authorize_resource().
+		$params            = array(
+			'client_id'             => isset( $_POST['client_id'] ) && is_scalar( $_POST['client_id'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['client_id'] ) ) : '',
+			// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Strictly validated by self::sanitize_redirect_uri().
+			'redirect_uri'          => self::sanitize_redirect_uri( isset( $_POST['redirect_uri'] ) && is_scalar( $_POST['redirect_uri'] ) ? (string) wp_unslash( $_POST['redirect_uri'] ) : '' ),
 			'response_type'         => 'code',
-			'scope'                 => sanitize_text_field( wp_unslash( $_POST['scope'] ?? 'mcp:read' ) ),
-			'state'                 => sanitize_text_field( wp_unslash( $_POST['state'] ?? '' ) ),
-			'code_challenge'        => sanitize_text_field( wp_unslash( $_POST['code_challenge'] ?? '' ) ),
-			'code_challenge_method' => sanitize_text_field( wp_unslash( $_POST['code_challenge_method'] ?? '' ) ),
-			'resource'              => esc_url_raw( wp_unslash( $_POST['resource'] ?? rest_url( PRAISONAI_MCP_REST_NAMESPACE . '/mcp' ) ) ),
+			'scope'                 => isset( $_POST['scope'] ) && is_scalar( $_POST['scope'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['scope'] ) ) : 'mcp:read',
+			'state'                 => isset( $_POST['state'] ) && is_scalar( $_POST['state'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['state'] ) ) : '',
+			'code_challenge'        => isset( $_POST['code_challenge'] ) && is_scalar( $_POST['code_challenge'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['code_challenge'] ) ) : '',
+			'code_challenge_method' => isset( $_POST['code_challenge_method'] ) && is_scalar( $_POST['code_challenge_method'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['code_challenge_method'] ) ) : '',
+			'resource'              => '' !== $raw_post_resource ? $raw_post_resource : rest_url( PRAISONAI_MCP_REST_NAMESPACE . '/mcp' ),
 		);
 
 		$client = self::validate_authorize_params( $params );
@@ -1055,7 +1349,7 @@ class OAuth_Server {
 			wp_die( esc_html( $client->get_error_message() ), 400 );
 		}
 
-		$decision      = sanitize_key( wp_unslash( $_POST['decision'] ?? 'deny' ) );
+		$decision      = isset( $_POST['decision'] ) && is_scalar( $_POST['decision'] ) ? sanitize_key( wp_unslash( (string) $_POST['decision'] ) ) : 'deny';
 		$issuer        = untrailingslashit( home_url() );
 		$non_empty_arg = static function ( $v ) {
 			return '' !== (string) $v;
@@ -1092,7 +1386,12 @@ class OAuth_Server {
 				)
 			);
 			if ( is_wp_error( $persisted ) ) {
-				wp_die( esc_html( $persisted->get_error_message() ), 500 );
+				// Handle concurrent unique-key insert race by reusing the active persisted client row.
+				$existing = self::resolve_client( $client['client_id'], false );
+				if ( is_wp_error( $existing ) || ! in_array( $params['redirect_uri'], (array) $existing['redirect_uris'], true ) ) {
+					wp_die( esc_html( $persisted->get_error_message() ), 500 );
+				}
+				$client = $existing;
 			}
 			delete_transient( 'praisonai_mcp_cimd_' . md5( $client['client_id'] ) );
 		}
@@ -1181,6 +1480,7 @@ class OAuth_Server {
 		if ( ! is_string( $challenge ) || ! preg_match( '/^[A-Za-z0-9\-_]{43}$/', $challenge ) ) {
 			return false;
 		}
+		// phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode -- RFC 7636 PKCE S256 base64url challenge.
 		$computed = rtrim( strtr( base64_encode( hash( 'sha256', $verifier, true ) ), '+/', '-_' ), '=' );
 		return hash_equals( $challenge, $computed );
 	}
@@ -1265,7 +1565,7 @@ class OAuth_Server {
 			);
 		}
 
-		$grant_type = sanitize_text_field( (string) $request->get_param( 'grant_type' ) );
+		$grant_type = sanitize_text_field( Security::string_arg( $request->get_param( 'grant_type' ) ) );
 		if ( 'authorization_code' === $grant_type ) {
 			return $this->exchange_authorization_code( $request, $rl );
 		}
@@ -1275,7 +1575,8 @@ class OAuth_Server {
 
 		return Security::apply_security_headers(
 			new \WP_REST_Response( array( 'error' => 'unsupported_grant_type' ), 400 ),
-			$rl
+			$rl,
+			$request
 		);
 	}
 
@@ -1289,11 +1590,11 @@ class OAuth_Server {
 	private function exchange_authorization_code( $request, $rl ) {
 		global $wpdb;
 
-		$code          = (string) $request->get_param( 'code' );
-		$client_id     = sanitize_text_field( (string) $request->get_param( 'client_id' ) );
-		$redirect_uri  = self::sanitize_redirect_uri( (string) $request->get_param( 'redirect_uri' ) );
-		$code_verifier = (string) $request->get_param( 'code_verifier' );
-		$resource      = esc_url_raw( (string) $request->get_param( 'resource' ) );
+		$code          = Security::string_arg( $request->get_param( 'code' ) );
+		$client_id     = sanitize_text_field( Security::string_arg( $request->get_param( 'client_id' ) ) );
+		$redirect_uri  = self::sanitize_redirect_uri( Security::string_arg( $request->get_param( 'redirect_uri' ) ) );
+		$code_verifier = Security::string_arg( $request->get_param( 'code_verifier' ) );
+		$resource      = trim( Security::string_arg( $request->get_param( 'resource' ) ) );
 
 		// Support RFC 6749 §2.3.1 client_secret_basic client_id extraction and consistency check.
 		$basic = self::extract_basic_auth_credentials( $request );
@@ -1342,17 +1643,18 @@ class OAuth_Server {
 			ARRAY_A
 		);
 
-		if ( ! $row || ! empty( $row['revoked_at'] ) || strtotime( $row['expires_at'] ) < time() ) {
+		if ( ! $row || ! empty( $row['revoked_at'] ) || strtotime( $row['expires_at'] . ' UTC' ) < time() ) {
 			Security::record_auth_failure();
 			return Security::apply_security_headers(
 				new \WP_REST_Response(
 					array(
-						'error' => 'invalid_grant',
+						'error'             => 'invalid_grant',
 						'error_description' => 'Invalid or expired authorization code.',
 					),
 					400
 				),
-				$rl
+				$rl,
+				$request
 			);
 		}
 
@@ -1425,17 +1727,23 @@ class OAuth_Server {
 			);
 		}
 
-		if ( $resource && ! empty( $row['resource_uri'] ) && untrailingslashit( $resource ) !== untrailingslashit( $row['resource_uri'] ) ) {
-			return Security::apply_security_headers(
-				new \WP_REST_Response(
-					array(
-						'error' => 'invalid_target',
-						'error_description' => 'Resource indicator mismatch.',
+		if ( '' !== $resource ) {
+			$provided_resource = self::normalize_resource_uri( $resource );
+			$expected_resource = self::normalize_resource_uri( ! empty( $row['resource_uri'] ) ? $row['resource_uri'] : rest_url( PRAISONAI_MCP_REST_NAMESPACE . '/mcp' ) );
+			$canonical_mcp     = self::normalize_resource_uri( rest_url( PRAISONAI_MCP_REST_NAMESPACE . '/mcp' ) );
+			if ( '' === $provided_resource || $provided_resource !== $expected_resource || $provided_resource !== $canonical_mcp ) {
+				return Security::apply_security_headers(
+					new \WP_REST_Response(
+						array(
+							'error'             => 'invalid_target',
+							'error_description' => 'Resource indicator mismatch.',
+						),
+						400
 					),
-					400
-				),
-				$rl
-			);
+					$rl,
+					$request
+				);
+			}
 		}
 
 		if ( ! self::is_user_authorized_for_site( (int) $row['user_id'] ) ) {
@@ -1454,7 +1762,7 @@ class OAuth_Server {
 
 		Security::clear_auth_failures();
 		$tokens = self::issue_token_pair( (int) $row['user_id'], $client_id, $row['scopes'], $row['resource_uri'] );
-		return Security::apply_security_headers( new \WP_REST_Response( $tokens, 200 ), $rl );
+		return Security::apply_security_headers( new \WP_REST_Response( $tokens, 200 ), $rl, $request );
 	}
 
 	/**
@@ -1467,9 +1775,9 @@ class OAuth_Server {
 	private function exchange_refresh_token( $request, $rl ) {
 		global $wpdb;
 
-		$refresh_token = (string) $request->get_param( 'refresh_token' );
-		$client_id     = sanitize_text_field( (string) $request->get_param( 'client_id' ) );
-		$resource      = esc_url_raw( (string) $request->get_param( 'resource' ) );
+		$refresh_token = Security::string_arg( $request->get_param( 'refresh_token' ) );
+		$client_id     = sanitize_text_field( Security::string_arg( $request->get_param( 'client_id' ) ) );
+		$resource      = trim( Security::string_arg( $request->get_param( 'resource' ) ) );
 
 		$basic = self::extract_basic_auth_credentials( $request );
 		if ( is_array( $basic ) && '' !== $basic['client_id'] ) {
@@ -1536,11 +1844,12 @@ class OAuth_Server {
 			);
 		}
 
-		if ( strtotime( $row['expires_at'] ) < time() ) {
+		if ( strtotime( $row['expires_at'] . ' UTC' ) < time() ) {
 			Security::record_auth_failure();
 			return Security::apply_security_headers(
 				new \WP_REST_Response( array( 'error' => 'invalid_grant' ), 400 ),
-				$rl
+				$rl,
+				$request
 			);
 		}
 
@@ -1568,17 +1877,23 @@ class OAuth_Server {
 			);
 		}
 
-		if ( '' !== $resource && ! empty( $row['resource_uri'] ) && untrailingslashit( $resource ) !== untrailingslashit( $row['resource_uri'] ) ) {
-			return Security::apply_security_headers(
-				new \WP_REST_Response(
-					array(
-						'error' => 'invalid_target',
-						'error_description' => 'Resource indicator mismatch.',
+		if ( '' !== $resource ) {
+			$provided_resource = self::normalize_resource_uri( $resource );
+			$expected_resource = self::normalize_resource_uri( ! empty( $row['resource_uri'] ) ? $row['resource_uri'] : rest_url( PRAISONAI_MCP_REST_NAMESPACE . '/mcp' ) );
+			$canonical_mcp     = self::normalize_resource_uri( rest_url( PRAISONAI_MCP_REST_NAMESPACE . '/mcp' ) );
+			if ( '' === $provided_resource || $provided_resource !== $expected_resource || $provided_resource !== $canonical_mcp ) {
+				return Security::apply_security_headers(
+					new \WP_REST_Response(
+						array(
+							'error'             => 'invalid_target',
+							'error_description' => 'Resource indicator mismatch.',
+						),
+						400
 					),
-					400
-				),
-				$rl
-			);
+					$rl,
+					$request
+				);
+			}
 		}
 
 		if ( ! self::is_user_authorized_for_site( (int) $row['user_id'] ) ) {
@@ -1624,7 +1939,7 @@ class OAuth_Server {
 
 		Security::clear_auth_failures();
 		$tokens = self::issue_token_pair( (int) $row['user_id'], $row['client_id'], $row['scopes'], $row['resource_uri'] );
-		return Security::apply_security_headers( new \WP_REST_Response( $tokens, 200 ), $rl );
+		return Security::apply_security_headers( new \WP_REST_Response( $tokens, 200 ), $rl, $request );
 	}
 
 	/**
@@ -1704,6 +2019,8 @@ class OAuth_Server {
 	public static function create_personal_access_token( $user_id, $label, $scopes = 'mcp:read mcp:write', $expires_days = 90 ) {
 		global $wpdb;
 
+		$label_str    = Security::string_arg( $label );
+		$scopes_str   = Security::string_arg( $scopes, 'mcp:read mcp:write' );
 		$expires_days = min( 365, max( 1, (int) $expires_days ) );
 		$token        = 'pmcp_pat_' . Security::generate_token( 32 );
 		$table        = $wpdb->prefix . 'praisonai_mcp_tokens';
@@ -1715,10 +2032,10 @@ class OAuth_Server {
 				'token_hash'   => Security::hash_token( $token ),
 				'token_type'   => 'pat',
 				'token_prefix' => substr( $token, 0, 14 ),
-				'label'        => sanitize_text_field( '' !== (string) $label ? $label : 'Personal Access Token' ),
-				'client_id'    => 'pat:' . sanitize_title( '' !== (string) $label ? $label : 'token' ),
+				'label'        => sanitize_text_field( '' !== $label_str ? $label_str : 'Personal Access Token' ),
+				'client_id'    => 'pat:' . sanitize_title( '' !== $label_str ? $label_str : 'token' ),
 				'user_id'      => absint( $user_id ),
-				'scopes'       => self::sanitize_scopes( $scopes ),
+				'scopes'       => self::sanitize_scopes( $scopes_str ),
 				'resource_uri' => rest_url( PRAISONAI_MCP_REST_NAMESPACE . '/mcp' ),
 				'expires_at'   => gmdate( 'Y-m-d H:i:s', time() + ( $expires_days * DAY_IN_SECONDS ) ),
 				'created_at'   => current_time( 'mysql', true ),
@@ -1734,8 +2051,8 @@ class OAuth_Server {
 			'id'           => (int) $wpdb->insert_id,
 			'token'        => $token,
 			'token_prefix' => substr( $token, 0, 14 ),
-			'label'        => sanitize_text_field( $label ),
-			'scopes'       => self::sanitize_scopes( $scopes ),
+			'label'        => sanitize_text_field( $label_str ),
+			'scopes'       => self::sanitize_scopes( $scopes_str ),
 			'expires_at'   => gmdate( 'Y-m-d H:i:s', time() + ( $expires_days * DAY_IN_SECONDS ) ),
 		);
 	}
@@ -1750,8 +2067,16 @@ class OAuth_Server {
 	 * @return array|\WP_Error Authenticated context ['user_id', 'client_id', 'scopes', 'auth_type'] or WP_Error.
 	 */
 	public static function authenticate_request( $request, $record_failures = true ) {
-		// Reject credentials passed in URL parameters.
-		if ( null !== $request->get_param( 'access_token' ) || null !== $request->get_param( 'token' ) || null !== $request->get_param( 'api_key' ) ) {
+		// Reject credentials passed in URL query parameters without triggering pre-auth JSON body parsing.
+		$query_params = $request->get_query_params();
+		if (
+			is_array( $query_params )
+			&& (
+				array_key_exists( 'access_token', $query_params )
+				|| array_key_exists( 'token', $query_params )
+				|| array_key_exists( 'api_key', $query_params )
+			)
+		) {
 			return new \WP_Error(
 				'praisonai_mcp_insecure_token_transport',
 				__( 'Credentials must be sent in the Authorization header, never in URL parameters.', 'praisonai-mcp' ),
@@ -1799,6 +2124,7 @@ class OAuth_Server {
 			if ( is_wp_error( $bf_check ) ) {
 				return $bf_check;
 			}
+			// phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- HTTP Basic Application Password authentication.
 			$decoded = base64_decode( substr( $auth_header, 6 ), true );
 			if ( is_string( $decoded ) && false !== strpos( $decoded, ':' ) ) {
 				list( $username, $app_password ) = explode( ':', $decoded, 2 );
@@ -1877,7 +2203,7 @@ class OAuth_Server {
 			ARRAY_A
 		);
 
-		if ( ! $row || ! empty( $row['revoked_at'] ) || strtotime( $row['expires_at'] ) < time() ) {
+		if ( ! $row || ! empty( $row['revoked_at'] ) || strtotime( $row['expires_at'] . ' UTC' ) < time() ) {
 			return new \WP_Error( 'praisonai_mcp_invalid_token', __( 'Invalid, revoked, or expired Bearer token.', 'praisonai-mcp' ), array( 'status' => 401 ) );
 		}
 
@@ -1890,8 +2216,8 @@ class OAuth_Server {
 		}
 
 		// RFC 8707 Resource Indicator validation.
-		$expected_resource = untrailingslashit( rest_url( PRAISONAI_MCP_REST_NAMESPACE . '/mcp' ) );
-		if ( ! empty( $row['resource_uri'] ) && untrailingslashit( $row['resource_uri'] ) !== $expected_resource ) {
+		$expected_resource = self::normalize_resource_uri( rest_url( PRAISONAI_MCP_REST_NAMESPACE . '/mcp' ) );
+		if ( ! empty( $row['resource_uri'] ) && self::normalize_resource_uri( $row['resource_uri'] ) !== $expected_resource ) {
 			return new \WP_Error( 'praisonai_mcp_invalid_audience', __( 'Token is not bound to this MCP server resource.', 'praisonai-mcp' ), array( 'status' => 401 ) );
 		}
 
@@ -1961,20 +2287,72 @@ class OAuth_Server {
 			);
 		}
 
-		$token = (string) $request->get_param( 'token' );
+		$token = Security::string_arg( $request->get_param( 'token' ) );
 		if ( '' !== $token ) {
 			$table = $wpdb->prefix . 'praisonai_mcp_tokens';
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-			$wpdb->query(
+			$row = $wpdb->get_row(
 				$wpdb->prepare(
-					'UPDATE %i SET revoked_at = %s WHERE token_hash = %s AND revoked_at IS NULL',
+					'SELECT id, client_id FROM %i WHERE token_hash = %s LIMIT %d',
 					$table,
-					current_time( 'mysql', true ),
-					Security::hash_token( $token )
-				)
+					Security::hash_token( $token ),
+					1
+				),
+				ARRAY_A
 			);
+
+			if ( $row && ! empty( $row['client_id'] ) ) {
+				$client = self::resolve_client( $row['client_id'], false );
+				if (
+					! is_wp_error( $client )
+					&& ( 'confidential' === (string) ( $client['client_type'] ?? 'public' ) || '' !== (string) ( $client['client_secret_hash'] ?? '' ) )
+				) {
+					$req_client_id = sanitize_text_field( Security::string_arg( $request->get_param( 'client_id' ) ) );
+					if ( '' !== $req_client_id && $req_client_id !== (string) $row['client_id'] ) {
+						Security::record_auth_failure();
+						return Security::apply_security_headers(
+							new \WP_REST_Response(
+								array(
+									'error'             => 'invalid_client',
+									'error_description' => __( 'Client ID does not match token owner.', 'praisonai-mcp' ),
+								),
+								401
+							),
+							$rl,
+							$request
+						);
+					}
+					$client_auth = self::verify_confidential_client_authentication( $request, (string) $row['client_id'] );
+					if ( is_wp_error( $client_auth ) ) {
+						Security::record_auth_failure();
+						return Security::apply_security_headers(
+							new \WP_REST_Response(
+								array(
+									'error'             => 'invalid_client',
+									'error_description' => $client_auth->get_error_message(),
+								),
+								401
+							),
+							$rl,
+							$request
+						);
+					}
+				}
+			}
+
+			if ( $row ) {
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+				$wpdb->query(
+					$wpdb->prepare(
+						'UPDATE %i SET revoked_at = %s WHERE token_hash = %s AND revoked_at IS NULL',
+						$table,
+						current_time( 'mysql', true ),
+						Security::hash_token( $token )
+					)
+				);
+			}
 		}
-		return Security::apply_security_headers( new \WP_REST_Response( array( 'revoked' => true ), 200 ), $rl );
+		return Security::apply_security_headers( new \WP_REST_Response( array( 'revoked' => true ), 200 ), $rl, $request );
 	}
 
 	/**
@@ -2049,8 +2427,8 @@ class OAuth_Server {
 	 */
 	public static function sanitize_scopes( $scopes ) {
 		$supported = self::get_supported_scopes();
-		$requested = preg_split( '/\s+/', trim( (string) $scopes ) );
-		$allowed   = array_values( array_intersect( $supported, $requested ) );
+		$requested = preg_split( '/\s+/', trim( Security::string_arg( $scopes ) ) );
+		$allowed   = array_values( array_intersect( $supported, is_array( $requested ) ? $requested : array() ) );
 		if ( empty( $allowed ) ) {
 			$allowed = array( 'mcp:read' );
 		}

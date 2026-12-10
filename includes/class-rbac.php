@@ -97,6 +97,22 @@ class RBAC {
 			);
 		}
 
+		if ( ! empty( $tool['capabilities'] ) && is_array( $tool['capabilities'] ) ) {
+			foreach ( $tool['capabilities'] as $cap ) {
+				$cap = is_string( $cap ) ? trim( $cap ) : '';
+				if ( '' !== $cap && ! user_can( $user, $cap ) ) {
+					return new \WP_Error(
+						'praisonai_mcp_forbidden_cap',
+						sprintf(
+							/* translators: %s: WordPress capability */
+							__( 'User lacks required WordPress capability: %s', 'praisonai-mcp' ),
+							$cap
+						)
+					);
+				}
+			}
+		}
+
 		// 5. Role-based MCP tool policy check.
 		if ( ! self::user_role_allows_tool( $user, $name ) ) {
 			return new \WP_Error(

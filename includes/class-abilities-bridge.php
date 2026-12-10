@@ -83,15 +83,24 @@ class Abilities_Bridge {
 			$destructive_raw = array_key_exists( 'destructive', $annotations ) ? $annotations['destructive'] : null;
 			$is_destructive  = ! $read_only && ( false !== $destructive_raw );
 
-			$required_cap = $read_only ? 'read' : 'manage_options';
+			$primary_cap   = $read_only ? 'read' : 'manage_options';
+			$required_caps = array( $primary_cap );
 			if ( method_exists( $ability, 'get_required_capabilities' ) ) {
 				$caps = $ability->get_required_capabilities();
-				if ( is_string( $caps ) && '' !== $caps ) {
-					$required_cap = $caps;
+				if ( is_string( $caps ) && '' !== trim( $caps ) ) {
+					$primary_cap   = trim( $caps );
+					$required_caps = array( $primary_cap );
 				} elseif ( is_array( $caps ) && ! empty( $caps ) ) {
-					$first_cap = reset( $caps );
-					if ( is_string( $first_cap ) && '' !== $first_cap ) {
-						$required_cap = $first_cap;
+					$clean_caps = array();
+					foreach ( $caps as $cap ) {
+						if ( is_string( $cap ) && '' !== trim( $cap ) ) {
+							$clean_caps[] = trim( $cap );
+						}
+					}
+					$clean_caps = array_values( array_unique( $clean_caps ) );
+					if ( ! empty( $clean_caps ) ) {
+						$primary_cap   = $clean_caps[0];
+						$required_caps = $clean_caps;
 					}
 				}
 			}
@@ -111,7 +120,8 @@ class Abilities_Bridge {
 				'name'         => $slug,
 				'module'       => 'abilities_api',
 				'description'  => sprintf( '[WP Ability: %s] %s', $ability_name, $description ),
-				'capability'   => $required_cap,
+				'capability'   => $primary_cap,
+				'capabilities' => $required_caps,
 				'scope'        => $is_destructive ? 'mcp:admin' : ( $read_only ? 'mcp:read' : 'mcp:write' ),
 				'require_hitl' => $is_destructive,
 				'annotations'  => array(

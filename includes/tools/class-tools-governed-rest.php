@@ -134,7 +134,7 @@ class Tools_Governed_REST implements Tool_Provider {
 		}
 		$settings   = Security::get_settings();
 		$allowed_ns = Security::parse_list( $settings['governed_rest_namespaces'] ?? '' );
-		$filter_ns  = sanitize_text_field( (string) ( $args['namespace_filter'] ?? '' ) );
+		$filter_ns  = sanitize_text_field( Security::string_arg( $args['namespace_filter'] ?? '' ) );
 		$server     = rest_get_server();
 		$routes     = $server->get_routes();
 		$out        = array();
@@ -185,9 +185,9 @@ class Tools_Governed_REST implements Tool_Provider {
 		$settings   = Security::get_settings();
 		$allowed_ns = Security::parse_list( $settings['governed_rest_namespaces'] ?? '' );
 
-		$raw_route = trim( (string) ( $args['route'] ?? '' ) );
+		$raw_route = trim( Security::string_arg( $args['route'] ?? '' ) );
 		$route     = '/' . ltrim( $raw_route, '/' );
-		$method    = strtoupper( sanitize_text_field( (string) ( $args['method'] ?? 'GET' ) ) );
+		$method    = strtoupper( sanitize_text_field( Security::string_arg( $args['method'] ?? 'GET', '' ) ) );
 		$params    = isset( $args['params'] ) && is_array( $args['params'] ) ? $args['params'] : array();
 
 		if ( 'GET' !== $method ) {
@@ -210,7 +210,7 @@ class Tools_Governed_REST implements Tool_Provider {
 		$blocked_params = array( '_method', '_envelope', '_embed', '_jsonp' );
 		$request        = new \WP_REST_Request( $method, $route );
 		foreach ( $params as $k => $v ) {
-			$param_key = sanitize_text_field( (string) $k );
+			$param_key = sanitize_text_field( Security::string_arg( $k ) );
 			if ( '' === $param_key || in_array( strtolower( $param_key ), $blocked_params, true ) ) {
 				continue;
 			}
@@ -233,7 +233,7 @@ class Tools_Governed_REST implements Tool_Provider {
 	 * @return bool
 	 */
 	private static function is_blocked_route( $route ) {
-		$lower = strtolower( (string) $route );
+		$lower = strtolower( Security::string_arg( $route ) );
 		if ( preg_match( '#/(?:revisions|autosaves|application-passwords)(?:/|$)#i', $lower ) ) {
 			return true;
 		}
@@ -254,9 +254,9 @@ class Tools_Governed_REST implements Tool_Provider {
 	 * @return bool
 	 */
 	private static function route_in_allowed_namespaces( $route, $allowed_ns ) {
-		$lower_route = strtolower( (string) $route );
+		$lower_route = strtolower( Security::string_arg( $route ) );
 		foreach ( $allowed_ns as $ns ) {
-			$trimmed = trim( strtolower( (string) $ns ), '/' );
+			$trimmed = trim( strtolower( Security::string_arg( $ns ) ), '/' );
 			if ( '' === $trimmed ) {
 				continue;
 			}

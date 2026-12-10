@@ -14,10 +14,19 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 /**
- * Implements MCP protocol spec (2025-06-18 / 2025-03-26 / 2024-11-05),
+ * Implements MCP protocol spec (2025-11-25 / 2025-06-18 / 2025-03-26 / 2024-11-05),
  * Streamable HTTP transport, Tools, Resources, Prompts, and full security/governance pipeline.
  */
 class MCP_Server {
+
+	/**
+	 * Supported MCP protocol versions (newest first).
+	 *
+	 * @return array
+	 */
+	public static function get_supported_protocol_versions() {
+		return array( '2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05' );
+	}
 
 	/**
 	 * Registered tool providers.
@@ -76,6 +85,7 @@ class MCP_Server {
 		Security::init();
 		add_action( 'rest_api_init', array( $this, 'register_routes' ) );
 		add_filter( 'rest_request_after_callbacks', array( $this, 'filter_rest_after_callbacks' ), 10, 3 );
+		add_filter( 'rest_pre_serve_request', array( $this, 'filter_rest_pre_serve_empty_response' ), 20, 4 );
 		add_filter( 'rest_post_dispatch', array( $this, 'filter_rest_post_dispatch' ), 99, 3 );
 	}
 
@@ -122,6 +132,29 @@ class MCP_Server {
 	}
 
 	/**
+	 * Build an RFC 9728 / RFC 6750 / MCP 2025-11-25 WWW-Authenticate Bearer challenge header.
+	 *
+	 * @param string $error_code Optional OAuth error code (e.g., 'invalid_token', 'insufficient_scope').
+	 * @param string $scope      Optional space-delimited scope hint.
+	 * @return string
+	 */
+	private function build_www_authenticate_header( $error_code = '', $scope = '' ) {
+		$meta_url = esc_url_raw( home_url( '/.well-known/oauth-protected-resource' ) );
+		$parts    = array( 'realm="PraisonAI MCP"' );
+		if ( '' !== $error_code ) {
+			$parts[] = sprintf( 'error="%s"', preg_replace( '/[^a-zA-Z0-9_\-]/', '', $error_code ) );
+		}
+		if ( '' !== $scope ) {
+			$clean_scope = trim( (string) preg_replace( '/[^a-zA-Z0-9:_\- ]/', '', $scope ) );
+			if ( '' !== $clean_scope ) {
+				$parts[] = sprintf( 'scope="%s"', $clean_scope );
+			}
+		}
+		$parts[] = sprintf( 'resource_metadata="%s"', $meta_url );
+		return 'Bearer ' . implode( ', ', $parts );
+	}
+
+	/**
 	 * Extract the raw Authorization header from a REST request or server vars.
 	 *
 	 * @param \WP_REST_Request $request Request.
@@ -134,6 +167,17 @@ class MCP_Server {
 		}
 		if ( '' === $auth_hdr && isset( $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ) ) {
 			$auth_hdr = sanitize_text_field( wp_unslash( $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ) );
+		}
+		if ( '' === $auth_hdr && function_exists( 'apache_request_headers' ) ) {
+			$apache_headers = apache_request_headers();
+			if ( is_array( $apache_headers ) ) {
+				foreach ( $apache_headers as $k => $v ) {
+					if ( 'authorization' === strtolower( (string) $k ) ) {
+						$auth_hdr = sanitize_text_field( (string) $v );
+						break;
+					}
+				}
+			}
 		}
 		return $auth_hdr;
 	}
@@ -148,8 +192,7 @@ class MCP_Server {
 		$method   = strtoupper( (string) $request->get_method() );
 		$route    = (string) $request->get_route();
 		$auth_hdr = $this->extract_auth_header( $request );
-		$uid      = get_current_user_id();
-		return spl_object_id( $request ) . '|' . hash( 'sha256', $method . '|' . $route . '|' . $auth_hdr . '|' . $uid );
+		return spl_object_id( $request ) . '|' . hash( 'sha256', $method . '|' . $route . '|' . $auth_hdr );
 	}
 
 	/**
@@ -214,13 +257,23 @@ class MCP_Server {
 			return $response;
 		}
 
-		$err_data = array();
+		$err_data    = array();
+		$wp_err_code = '';
 		if ( is_wp_error( $response ) ) {
-			$raw_data = $response->get_error_data();
+			$wp_err_code = (string) $response->get_error_code();
+			$raw_data    = $response->get_error_data();
 			if ( is_array( $raw_data ) ) {
 				$err_data = $raw_data;
 			}
-			if ( function_exists( 'rest_convert_error_to_response' ) ) {
+			if (
+				'rest_invalid_json' === $wp_err_code
+				&& '/' . PRAISONAI_MCP_REST_NAMESPACE . '/mcp' === (string) $request->get_route()
+			) {
+				$response = new \WP_REST_Response(
+					$this->jsonrpc_error( null, -32700, 'Parse error: invalid JSON.' ),
+					400
+				);
+			} elseif ( function_exists( 'rest_convert_error_to_response' ) ) {
 				$response = rest_convert_error_to_response( $response );
 			} elseif ( function_exists( 'rest_ensure_response' ) ) {
 				$response = rest_ensure_response( $response );
@@ -228,7 +281,7 @@ class MCP_Server {
 				$status   = isset( $err_data['status'] ) ? (int) $err_data['status'] : 500;
 				$response = new \WP_REST_Response(
 					array(
-						'code'    => $response->get_error_code(),
+						'code'    => $wp_err_code,
 						'message' => $response->get_error_message(),
 						'data'    => $err_data,
 					),
@@ -239,16 +292,53 @@ class MCP_Server {
 
 		if ( $response instanceof \WP_REST_Response ) {
 			if ( 401 === (int) $response->get_status() ) {
-				$meta_url = home_url( '/.well-known/oauth-protected-resource' );
-				$response->header(
-					'WWW-Authenticate',
-					sprintf( 'Bearer realm="PraisonAI MCP", resource_metadata="%s"', esc_url_raw( $meta_url ) )
-				);
+				if ( in_array( $wp_err_code, array( 'praisonai_mcp_invalid_token', 'praisonai_mcp_invalid_audience' ), true ) ) {
+					$response->header(
+						'WWW-Authenticate',
+						$this->build_www_authenticate_header( 'invalid_token', 'mcp:read mcp:write' )
+					);
+				} else {
+					$response->header(
+						'WWW-Authenticate',
+						$this->build_www_authenticate_header()
+					);
+				}
 			}
-			$response = Security::apply_security_headers( $response, $err_data );
+			$response = Security::apply_security_headers( $response, $err_data, $request );
 		}
 
 		return $response;
+	}
+
+	/**
+	 * Ensure HTTP 202 Accepted and 204 No Content responses on /mcp emit a true 0-byte empty body
+	 * instead of WordPress REST's default JSON-encoded "null".
+	 *
+	 * @param bool              $served  Whether the request has already been served.
+	 * @param \WP_HTTP_Response $result  Response object.
+	 * @param \WP_REST_Request  $request Request object.
+	 * @param \WP_REST_Server   $server  Server instance.
+	 * @return bool
+	 */
+	public function filter_rest_pre_serve_empty_response( $served, $result, $request, $server ) {
+		unset( $server );
+		if ( $served || ! ( $request instanceof \WP_REST_Request ) ) {
+			return $served;
+		}
+		if ( '/' . PRAISONAI_MCP_REST_NAMESPACE . '/mcp' !== (string) $request->get_route() ) {
+			return $served;
+		}
+		if (
+			$result instanceof \WP_REST_Response
+			&& in_array( (int) $result->get_status(), array( 202, 204 ), true )
+			&& null === $result->get_data()
+		) {
+			if ( ! headers_sent() && function_exists( 'header_remove' ) ) {
+				header_remove( 'Content-Type' );
+			}
+			return true;
+		}
+		return $served;
 	}
 
 	/**
@@ -267,8 +357,16 @@ class MCP_Server {
 			return $response;
 		}
 
-		if ( 'OPTIONS' === strtoupper( (string) $request->get_method() ) && $response instanceof \WP_REST_Response ) {
-			$response = Security::apply_security_headers( $response );
+		if ( $response instanceof \WP_REST_Response ) {
+			if ( 'OPTIONS' === strtoupper( (string) $request->get_method() ) ) {
+				$response = Security::apply_security_headers( $response, array(), $request );
+			}
+			if (
+				'/' . PRAISONAI_MCP_REST_NAMESPACE . '/mcp' === (string) $request->get_route()
+				&& 405 === (int) $response->get_status()
+			) {
+				$response->header( 'Allow', 'POST, DELETE, OPTIONS', true );
+			}
 		}
 
 		$this->evict_request_memo( $request );
@@ -309,13 +407,7 @@ class MCP_Server {
 	 * @return \WP_REST_Response
 	 */
 	public function handle_diagnostics_request( $request ) {
-		$auth_hdr = (string) $request->get_header( 'authorization' );
-		if ( '' === $auth_hdr && isset( $_SERVER['HTTP_AUTHORIZATION'] ) ) {
-			$auth_hdr = sanitize_text_field( wp_unslash( $_SERVER['HTTP_AUTHORIZATION'] ) );
-		}
-		if ( '' === $auth_hdr && isset( $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ) ) {
-			$auth_hdr = sanitize_text_field( wp_unslash( $_SERVER['REDIRECT_HTTP_AUTHORIZATION'] ) );
-		}
+		$auth_hdr = $this->extract_auth_header( $request );
 
 		$tools        = $this->get_all_tools();
 		$posture      = Security::get_security_posture();
@@ -350,7 +442,9 @@ class MCP_Server {
 					'security_posture'    => $posture,
 				),
 				200
-			)
+			),
+			array(),
+			$request
 		);
 	}
 
@@ -483,6 +577,46 @@ class MCP_Server {
 			return $err;
 		}
 
+		// 1c. Pre-auth max_request_bytes enforcement (prevents multi-MB DoS before auth/JSON parsing).
+		if ( ! $is_options ) {
+			$max_bytes = max( 16384, (int) ( $settings['max_request_bytes'] ?? 524288 ) );
+			if ( strlen( (string) $request->get_body() ) > $max_bytes ) {
+				$rl_info = Security::check_rate_limit( 'preauth_' . Security::get_client_ip(), null, 1 );
+				if ( is_wp_error( $rl_info ) ) {
+					$rl_data           = is_array( $rl_info->get_error_data() ) ? $rl_info->get_error_data() : array();
+					$rl_data['status'] = 429;
+					$err               = new \WP_Error(
+						'praisonai_mcp_rate_limited',
+						$rl_info->get_error_message(),
+						$rl_data
+					);
+					$this->set_request_memo(
+						$request,
+						array(
+							'perm' => $err,
+							'auth' => null,
+						)
+					);
+					return $err;
+				}
+				$err_data           = is_array( $rl_info ) ? $rl_info : array();
+				$err_data['status'] = 413;
+				$err                = new \WP_Error(
+					'praisonai_mcp_payload_too_large',
+					__( 'Request payload exceeds maximum allowed byte limit.', 'praisonai-mcp' ),
+					$err_data
+				);
+				$this->set_request_memo(
+					$request,
+					array(
+						'perm' => $err,
+						'auth' => null,
+					)
+				);
+				return $err;
+			}
+		}
+
 		// 2. Authenticate request (OAuth 2.1 Bearer, PAT, App Password, or WP Admin nonce).
 		// Skip brute-force failure recording on OPTIONS preflight probes.
 		$auth = OAuth_Server::authenticate_request( $request, ! $is_options );
@@ -564,38 +698,103 @@ class MCP_Server {
 			if ( is_wp_error( $perm ) ) {
 				$err_data = is_array( $perm->get_error_data() ) ? $perm->get_error_data() : array();
 				$status   = (int) ( $err_data['status'] ?? 401 );
-				$code     = 429 === $status ? -32029 : ( 503 === $status ? -32000 : -32001 );
+				$code     = 429 === $status ? -32029 : ( 503 === $status ? -32000 : ( 413 === $status ? -32600 : -32001 ) );
 				$response = new \WP_REST_Response(
 					$this->jsonrpc_error( null, $code, $perm->get_error_message() ),
 					$status
 				);
 				if ( 401 === $status ) {
-					$meta_url = home_url( '/.well-known/oauth-protected-resource' );
-					$response->header(
-						'WWW-Authenticate',
-						sprintf( 'Bearer realm="PraisonAI MCP", resource_metadata="%s"', esc_url_raw( $meta_url ) )
-					);
+					$perm_code = (string) $perm->get_error_code();
+					if ( in_array( $perm_code, array( 'praisonai_mcp_invalid_token', 'praisonai_mcp_invalid_audience' ), true ) ) {
+						$response->header(
+							'WWW-Authenticate',
+							$this->build_www_authenticate_header( 'invalid_token', 'mcp:read mcp:write' )
+						);
+					} else {
+						$response->header(
+							'WWW-Authenticate',
+							$this->build_www_authenticate_header()
+						);
+					}
 				}
-				return Security::apply_security_headers( $response, $err_data );
+				return Security::apply_security_headers( $response, $err_data, $request );
 			}
 			$memo = $this->get_request_memo( $request );
 			$auth = is_array( $memo ) ? ( $memo['auth'] ?? null ) : null;
 		}
 
-		$http_method = strtoupper( (string) $request->get_method() );
-		$rl_key      = ( $auth['client_id'] ?? 'anon' ) . '_' . Security::get_client_ip();
+		$http_method     = strtoupper( (string) $request->get_method() );
+		$rl_key          = ( $auth['client_id'] ?? 'anon' ) . '_' . Security::get_client_ip();
+		$protocol_header = trim( Security::string_arg( $request->get_header( 'mcp-protocol-version' ) ) );
 
-		// For POST requests, enforce max_request_bytes and parse batch size BEFORE charging rate limit.
+		// Validate MCP-Protocol-Version header on POST and DELETE when supplied.
+		if ( in_array( $http_method, array( 'POST', 'DELETE' ), true ) && '' !== $protocol_header ) {
+			if ( ! in_array( $protocol_header, self::get_supported_protocol_versions(), true ) ) {
+				$rate_info = Security::check_rate_limit( $rl_key, null, 1 );
+				if ( is_wp_error( $rate_info ) ) {
+					return Security::apply_security_headers(
+						new \WP_REST_Response( $this->jsonrpc_error( null, -32029, $rate_info->get_error_message() ), 429 ),
+						$rate_info->get_error_data(),
+						$request
+					);
+				}
+				return Security::apply_security_headers(
+					new \WP_REST_Response(
+						$this->jsonrpc_error( null, -32600, sprintf( 'Unsupported MCP-Protocol-Version header: %s', $protocol_header ) ),
+						400
+					),
+					$rate_info,
+					$request
+				);
+			}
+		}
+
+		// For POST requests, validate Accept, enforce max_request_bytes, and parse batch size BEFORE charging rate limit.
 		$decoded  = null;
 		$is_batch = false;
 		$rl_cost  = 1;
 
 		if ( 'POST' === $http_method ) {
+			$accept_header = trim( Security::string_arg( $request->get_header( 'accept' ) ) );
+			if (
+				'' !== $accept_header
+				&& false === stripos( $accept_header, 'application/json' )
+				&& false === stripos( $accept_header, '*/*' )
+				&& false === stripos( $accept_header, 'application/*' )
+			) {
+				$rate_info = Security::check_rate_limit( $rl_key, null, 1 );
+				if ( is_wp_error( $rate_info ) ) {
+					return Security::apply_security_headers(
+						new \WP_REST_Response( $this->jsonrpc_error( null, -32029, $rate_info->get_error_message() ), 429 ),
+						$rate_info->get_error_data(),
+						$request
+					);
+				}
+				return Security::apply_security_headers(
+					new \WP_REST_Response(
+						$this->jsonrpc_error( null, -32600, 'Not Acceptable: Accept header must allow application/json.' ),
+						406
+					),
+					$rate_info,
+					$request
+				);
+			}
+
 			$raw_body  = (string) $request->get_body();
 			$max_bytes = max( 16384, (int) ( $settings['max_request_bytes'] ?? 524288 ) );
 			if ( strlen( $raw_body ) > $max_bytes ) {
+				$rate_info = Security::check_rate_limit( $rl_key, null, 1 );
+				if ( is_wp_error( $rate_info ) ) {
+					return Security::apply_security_headers(
+						new \WP_REST_Response( $this->jsonrpc_error( null, -32029, $rate_info->get_error_message() ), 429 ),
+						$rate_info->get_error_data(),
+						$request
+					);
+				}
 				return Security::apply_security_headers(
-					new \WP_REST_Response( $this->jsonrpc_error( null, -32600, 'Request payload exceeds maximum allowed byte limit.' ), 413 )
+					new \WP_REST_Response( $this->jsonrpc_error( null, -32600, 'Request payload exceeds maximum allowed byte limit.' ), 413 ),
+					$rate_info,
+					$request
 				);
 			}
 			$decoded = json_decode( $raw_body, true );
@@ -604,20 +803,66 @@ class MCP_Server {
 				if ( is_wp_error( $rate_info ) ) {
 					return Security::apply_security_headers(
 						new \WP_REST_Response( $this->jsonrpc_error( null, -32029, $rate_info->get_error_message() ), 429 ),
-						$rate_info->get_error_data()
+						$rate_info->get_error_data(),
+						$request
 					);
 				}
 				return Security::apply_security_headers(
 					new \WP_REST_Response( $this->jsonrpc_error( null, -32700, 'Parse error: invalid JSON.' ), 400 ),
-					$rate_info
+					$rate_info,
+					$request
 				);
 			}
 
-			$is_batch = ! empty( $decoded ) && array_values( $decoded ) === $decoded;
+			$is_json_array = ( 0 === strpos( ltrim( $raw_body ), '[' ) );
+			$is_batch      = $is_json_array && array_values( $decoded ) === $decoded;
 			if ( $is_batch ) {
-				if ( count( $decoded ) > 25 ) {
+				if ( in_array( $protocol_header, array( '2025-06-18', '2025-11-25' ), true ) ) {
+					$rate_info = Security::check_rate_limit( $rl_key, null, 1 );
+					if ( is_wp_error( $rate_info ) ) {
+						return Security::apply_security_headers(
+							new \WP_REST_Response( $this->jsonrpc_error( null, -32029, $rate_info->get_error_message() ), 429 ),
+							$rate_info->get_error_data(),
+							$request
+						);
+					}
 					return Security::apply_security_headers(
-						new \WP_REST_Response( $this->jsonrpc_error( null, -32600, 'Batch size exceeds maximum of 25 requests.' ), 400 )
+						new \WP_REST_Response(
+							$this->jsonrpc_error( null, -32600, sprintf( 'JSON-RPC batching is not supported in MCP protocol version %s.', $protocol_header ) ),
+							400
+						),
+						$rate_info,
+						$request
+					);
+				}
+				if ( empty( $decoded ) ) {
+					$rate_info = Security::check_rate_limit( $rl_key, null, 1 );
+					if ( is_wp_error( $rate_info ) ) {
+						return Security::apply_security_headers(
+							new \WP_REST_Response( $this->jsonrpc_error( null, -32029, $rate_info->get_error_message() ), 429 ),
+							$rate_info->get_error_data(),
+							$request
+						);
+					}
+					return Security::apply_security_headers(
+						new \WP_REST_Response( $this->jsonrpc_error( null, -32600, 'Invalid Request: empty JSON-RPC batch.' ), 400 ),
+						$rate_info,
+						$request
+					);
+				}
+				if ( count( $decoded ) > 25 ) {
+					$rate_info = Security::check_rate_limit( $rl_key, null, 1 );
+					if ( is_wp_error( $rate_info ) ) {
+						return Security::apply_security_headers(
+							new \WP_REST_Response( $this->jsonrpc_error( null, -32029, $rate_info->get_error_message() ), 429 ),
+							$rate_info->get_error_data(),
+							$request
+						);
+					}
+					return Security::apply_security_headers(
+						new \WP_REST_Response( $this->jsonrpc_error( null, -32600, 'Batch size exceeds maximum of 25 requests.' ), 400 ),
+						$rate_info,
+						$request
 					);
 				}
 				$rl_cost = count( $decoded );
@@ -638,17 +883,19 @@ class MCP_Server {
 			);
 			return Security::apply_security_headers(
 				new \WP_REST_Response( $this->jsonrpc_error( null, -32029, $rate_info->get_error_message() ), 429 ),
-				$rate_info->get_error_data()
+				$rate_info->get_error_data(),
+				$request
 			);
 		}
 
 		// Streamable HTTP session termination (DELETE): require valid owned session.
 		if ( 'DELETE' === $http_method ) {
-			$session_id = sanitize_text_field( (string) $request->get_header( 'mcp-session-id' ) );
+			$session_id = sanitize_text_field( Security::string_arg( $request->get_header( 'mcp-session-id' ) ) );
 			if ( '' === $session_id ) {
 				return Security::apply_security_headers(
 					new \WP_REST_Response( $this->jsonrpc_error( null, -32600, 'Missing Mcp-Session-Id header.' ), 404 ),
-					$rate_info
+					$rate_info,
+					$request
 				);
 			}
 			$sess_check = $this->validate_session( $session_id, $auth );
@@ -656,65 +903,34 @@ class MCP_Server {
 				$status = (int) ( $sess_check->get_error_data()['status'] ?? 404 );
 				return Security::apply_security_headers(
 					new \WP_REST_Response( $this->jsonrpc_error( null, -32001, $sess_check->get_error_message() ), $status ),
-					$rate_info
+					$rate_info,
+					$request
 				);
 			}
 			delete_transient( 'praisonai_mcp_sess_' . md5( $session_id ) );
-			return Security::apply_security_headers( new \WP_REST_Response( null, 204 ), $rate_info );
+			return Security::apply_security_headers( new \WP_REST_Response( null, 204 ), $rate_info, $request );
 		}
 
-		// GET request: return server capabilities / SSE endpoint notice.
+		// Streamable HTTP (MCP 2025-11-25): GET SSE stream is not offered; return HTTP 405 Method Not Allowed.
 		if ( 'GET' === $http_method ) {
-			$accept = (string) $request->get_header( 'accept' );
-			if ( false !== stripos( $accept, 'text/event-stream' ) ) {
-				// Emit a clean initial SSE endpoint/ready frame with full security, CORS, and rate-limit headers.
-				$session_id = Security::generate_uuid();
-				set_transient(
-					'praisonai_mcp_sess_' . md5( $session_id ),
-					array(
-						'user_id'   => (int) ( $auth['user_id'] ?? 0 ),
-						'client_id' => (string) ( $auth['client_id'] ?? '' ),
-					),
-					HOUR_IN_SECONDS
-				);
-				header( 'Content-Type: text/event-stream; charset=utf-8' );
-				Security::send_raw_security_headers( $rate_info );
-				header( 'Mcp-Session-Id: ' . $session_id );
-				echo "event: endpoint\n";
-				echo 'data: ' . wp_json_encode(
-					array(
-						'uri' => rest_url( PRAISONAI_MCP_REST_NAMESPACE . '/mcp' ),
-						'session_id' => $session_id,
-					)
-				) . "\n\n";
-				exit;
-			}
-
-			return Security::apply_security_headers(
-				new \WP_REST_Response(
-					array(
-						'name'            => 'PraisonAI MCP Server',
-						'version'         => PRAISONAI_MCP_VERSION,
-						'protocolVersion' => PRAISONAI_MCP_PROTOCOL_VERSION,
-						'transport'       => 'streamable-http',
-						'endpoint'        => rest_url( PRAISONAI_MCP_REST_NAMESPACE . '/mcp' ),
-						'authenticatedAs' => (int) $auth['user_id'],
-					),
-					200
-				),
-				$rate_info
+			$response = new \WP_REST_Response(
+				$this->jsonrpc_error( null, -32600, 'Method Not Allowed: GET SSE stream is not supported on this endpoint. Use POST.' ),
+				405
 			);
+			$response->header( 'Allow', 'POST, DELETE, OPTIONS' );
+			return Security::apply_security_headers( $response, $rate_info, $request );
 		}
 
 		// POST request: validate Mcp-Session-Id if provided.
-		$session_id = sanitize_text_field( (string) $request->get_header( 'mcp-session-id' ) );
+		$session_id = sanitize_text_field( Security::string_arg( $request->get_header( 'mcp-session-id' ) ) );
 		if ( '' !== $session_id ) {
 			$sess_check = $this->validate_session( $session_id, $auth );
 			if ( is_wp_error( $sess_check ) ) {
 				$status = (int) ( $sess_check->get_error_data()['status'] ?? 404 );
 				return Security::apply_security_headers(
 					new \WP_REST_Response( $this->jsonrpc_error( null, -32001, $sess_check->get_error_message() ), $status ),
-					$rate_info
+					$rate_info,
+					$request
 				);
 			}
 		}
@@ -728,47 +944,90 @@ class MCP_Server {
 				}
 			}
 			if ( empty( $responses ) ) {
-				return Security::apply_security_headers( new \WP_REST_Response( null, 202 ), $rate_info );
+				$resp_202 = new \WP_REST_Response( null, 202 );
+				if ( $session_id ) {
+					$resp_202->header( 'Mcp-Session-Id', $session_id );
+				}
+				return Security::apply_security_headers( $resp_202, $rate_info, $request );
 			}
 			$response = new \WP_REST_Response( $responses, 200 );
 		} else {
-			$res = $this->handle_jsonrpc_message( $decoded, $auth, $session_id );
+			$http_meta = array();
+			$res       = $this->handle_jsonrpc_message( $decoded, $auth, $session_id, $http_meta );
 			if ( null === $res ) {
-				return Security::apply_security_headers( new \WP_REST_Response( null, 202 ), $rate_info );
+				$resp_202 = new \WP_REST_Response( null, 202 );
+				if ( $session_id ) {
+					$resp_202->header( 'Mcp-Session-Id', $session_id );
+				}
+				return Security::apply_security_headers( $resp_202, $rate_info, $request );
 			}
-			$response = new \WP_REST_Response( $res, 200 );
+			$http_status = ! empty( $http_meta['insufficient_scope'] ) ? 403 : 200;
+			$response    = new \WP_REST_Response( $res, $http_status );
+			if ( ! empty( $http_meta['insufficient_scope'] ) ) {
+				$response->header(
+					'WWW-Authenticate',
+					$this->build_www_authenticate_header( 'insufficient_scope', (string) $http_meta['insufficient_scope'] )
+				);
+			}
 		}
 
 		if ( $session_id ) {
 			$response->header( 'Mcp-Session-Id', $session_id );
 		}
 
-		return Security::apply_security_headers( $response, $rate_info );
+		return Security::apply_security_headers( $response, $rate_info, $request );
+	}
+
+	/**
+	 * Determine whether a list method received a non-empty or invalid pagination cursor.
+	 *
+	 * @param array $params JSON-RPC params.
+	 * @return bool
+	 */
+	private function has_invalid_cursor( $params ) {
+		if ( ! array_key_exists( 'cursor', $params ) || null === $params['cursor'] ) {
+			return false;
+		}
+		if ( ! is_string( $params['cursor'] ) ) {
+			return true;
+		}
+		return '' !== trim( $params['cursor'] );
 	}
 
 	/**
 	 * Dispatch a single JSON-RPC 2.0 message (used by HTTP transport AND WP-CLI STDIO transport).
 	 *
-	 * @param array  $message    Decoded JSON-RPC object.
-	 * @param array  $auth       Authenticated context.
-	 * @param string $session_id Session ID (passed by reference so initialize can mint one).
-	 * @return array|null JSON-RPC response array, or null for notifications.
+	 * @param array      $message    Decoded JSON-RPC object.
+	 * @param array      $auth       Authenticated context.
+	 * @param string     $session_id Session ID (passed by reference so initialize can mint one).
+	 * @param array|null $http_meta  Optional HTTP transport metadata populated by reference.
+	 * @return array|null JSON-RPC response array, or null for notifications / client responses.
 	 */
-	public function handle_jsonrpc_message( $message, $auth, &$session_id = '' ) {
+	public function handle_jsonrpc_message( $message, $auth, &$session_id = '', &$http_meta = null ) {
+		if ( ! is_array( $message ) ) {
+			return $this->jsonrpc_error( null, -32600, 'Invalid JSON-RPC 2.0 request.' );
+		}
+
 		$has_id = array_key_exists( 'id', $message );
 		$id     = $has_id ? $message['id'] : null;
 		if ( $has_id && null !== $id && ! is_string( $id ) && ! is_int( $id ) && ! is_float( $id ) ) {
 			return $this->jsonrpc_error( null, -32600, 'Invalid JSON-RPC 2.0 request id.' );
 		}
 
-		$method = (string) ( $message['method'] ?? '' );
-		$params = isset( $message['params'] ) && is_array( $message['params'] ) ? $message['params'] : array();
+		$jsonrpc = Security::string_arg( $message['jsonrpc'] ?? '' );
+		$method  = Security::string_arg( $message['method'] ?? '' );
+		$params  = isset( $message['params'] ) && is_array( $message['params'] ) ? $message['params'] : array();
 
-		if ( '2.0' !== ( $message['jsonrpc'] ?? '' ) || '' === $method ) {
+		// Client JSON-RPC 2.0 response message (result or error without method): accept silently (HTTP 202).
+		if ( '2.0' === $jsonrpc && '' === $method && ( array_key_exists( 'result', $message ) || array_key_exists( 'error', $message ) ) ) {
+			return null;
+		}
+
+		if ( '2.0' !== $jsonrpc || '' === $method ) {
 			return $this->jsonrpc_error( $id, -32600, 'Invalid JSON-RPC 2.0 request.' );
 		}
 
-		// JSON-RPC notifications have no id and expect no body.
+		// JSON-RPC notifications have no id and expect no response (including errors per JSON-RPC 2.0 §4.1).
 		$is_notification = ! $has_id;
 		if ( 0 === strpos( $method, 'notifications/' ) ) {
 			return null;
@@ -789,8 +1048,8 @@ class MCP_Server {
 						HOUR_IN_SECONDS
 					);
 				}
-				$client_version = (string) ( $params['protocolVersion'] ?? PRAISONAI_MCP_PROTOCOL_VERSION );
-				$supported      = array( '2025-06-18', '2025-03-26', '2024-11-05' );
+				$client_version = Security::string_arg( $params['protocolVersion'] ?? PRAISONAI_MCP_PROTOCOL_VERSION, PRAISONAI_MCP_PROTOCOL_VERSION );
+				$supported      = self::get_supported_protocol_versions();
 				$negotiated     = in_array( $client_version, $supported, true ) ? $client_version : PRAISONAI_MCP_PROTOCOL_VERSION;
 
 				$instructions = 'PraisonAI MCP Server exposes governed WordPress tools, resources, and prompts. Respect read-only, drafts-only, HITL approval, dry-run (_dry_run: true), and 72h rollback safety guidelines.';
@@ -810,12 +1069,12 @@ class MCP_Server {
 				$result = array(
 					'protocolVersion' => $negotiated,
 					'capabilities'    => array(
-						'tools'     => array( 'listChanged' => true ),
+						'tools'     => array( 'listChanged' => false ),
 						'resources' => array(
-							'subscribe' => false,
-							'listChanged' => true,
+							'subscribe'   => false,
+							'listChanged' => false,
 						),
-						'prompts'   => array( 'listChanged' => true ),
+						'prompts'   => array( 'listChanged' => false ),
 					),
 					'serverInfo'      => array(
 						'name'    => 'praisonai-mcp',
@@ -830,41 +1089,54 @@ class MCP_Server {
 				return $is_notification ? null : $this->jsonrpc_result( $id, new \stdClass() );
 
 			case 'tools/list':
+				if ( $this->has_invalid_cursor( $params ) ) {
+					return $is_notification ? null : $this->jsonrpc_error( $id, -32602, 'Invalid pagination cursor.' );
+				}
 				$result = $this->handle_tools_list( $auth );
 				return $is_notification ? null : $this->jsonrpc_result( $id, $result );
 
 			case 'tools/call':
-				$result = $this->handle_tools_call( $params, $auth, $id, $started );
+				$result = $this->handle_tools_call( $params, $auth, $id, $started, $http_meta );
 				return $is_notification ? null : $result;
 
 			case 'resources/list':
+				if ( $this->has_invalid_cursor( $params ) ) {
+					return $is_notification ? null : $this->jsonrpc_error( $id, -32602, 'Invalid pagination cursor.' );
+				}
 				return $is_notification ? null : $this->jsonrpc_result( $id, array( 'resources' => $this->get_resources( $auth ) ) );
 
 			case 'resources/templates/list':
+				if ( $this->has_invalid_cursor( $params ) ) {
+					return $is_notification ? null : $this->jsonrpc_error( $id, -32602, 'Invalid pagination cursor.' );
+				}
 				return $is_notification ? null : $this->jsonrpc_result( $id, array( 'resourceTemplates' => $this->get_resource_templates( $auth ) ) );
 
 			case 'resources/read':
-				$uri = (string) ( $params['uri'] ?? '' );
+				$uri = Security::string_arg( $params['uri'] ?? '' );
 				$res = $this->read_resource( $uri, $auth );
 				if ( is_wp_error( $res ) ) {
-					return $this->jsonrpc_error( $id, -32602, $res->get_error_message() );
+					$err_data = ( 'not_found' === $res->get_error_code() ) ? array( 'uri' => $uri ) : null;
+					return $is_notification ? null : $this->jsonrpc_error( $id, -32602, $res->get_error_message(), $err_data );
 				}
 				return $is_notification ? null : $this->jsonrpc_result( $id, $res );
 
 			case 'prompts/list':
+				if ( $this->has_invalid_cursor( $params ) ) {
+					return $is_notification ? null : $this->jsonrpc_error( $id, -32602, 'Invalid pagination cursor.' );
+				}
 				return $is_notification ? null : $this->jsonrpc_result( $id, array( 'prompts' => $this->get_prompts() ) );
 
 			case 'prompts/get':
-				$prompt_name = sanitize_key( (string) ( $params['name'] ?? '' ) );
+				$prompt_name = sanitize_key( Security::string_arg( $params['name'] ?? '' ) );
 				$prompt_args = isset( $params['arguments'] ) && is_array( $params['arguments'] ) ? $params['arguments'] : array();
 				$res         = $this->get_prompt_messages( $prompt_name, $prompt_args );
 				if ( is_wp_error( $res ) ) {
-					return $this->jsonrpc_error( $id, -32602, $res->get_error_message() );
+					return $is_notification ? null : $this->jsonrpc_error( $id, -32602, $res->get_error_message() );
 				}
 				return $is_notification ? null : $this->jsonrpc_result( $id, $res );
 
 			default:
-				return $this->jsonrpc_error( $id, -32601, sprintf( 'Method not found: %s', $method ) );
+				return $is_notification ? null : $this->jsonrpc_error( $id, -32601, sprintf( 'Method not found: %s', $method ) );
 		}
 	}
 
@@ -901,16 +1173,27 @@ class MCP_Server {
 	/**
 	 * Execute tools/call through the complete governance & security pipeline.
 	 *
-	 * @param array $params  JSON-RPC params.
-	 * @param array $auth    Auth context.
-	 * @param mixed $id      JSON-RPC request ID.
-	 * @param float $started Start timestamp.
+	 * @param array      $params    JSON-RPC params.
+	 * @param array      $auth      Auth context.
+	 * @param mixed      $id        JSON-RPC request ID.
+	 * @param float      $started   Start timestamp.
+	 * @param array|null $http_meta Optional HTTP transport metadata populated by reference.
 	 * @return array JSON-RPC response.
 	 */
-	private function handle_tools_call( $params, $auth, $id, $started ) {
-		$tool_name = sanitize_text_field( (string) ( $params['name'] ?? '' ) );
-		$arguments = isset( $params['arguments'] ) && is_array( $params['arguments'] ) ? $params['arguments'] : array();
-		$tools     = $this->get_all_tools();
+	private function handle_tools_call( $params, $auth, $id, $started, &$http_meta = null ) {
+		$tool_name = sanitize_text_field( Security::string_arg( $params['name'] ?? '' ) );
+		if ( array_key_exists( 'arguments', $params ) && null !== $params['arguments'] ) {
+			if ( ! is_array( $params['arguments'] ) ) {
+				return $this->jsonrpc_error( $id, -32602, 'Invalid tool arguments: expected a JSON object.' );
+			}
+			if ( ! empty( $params['arguments'] ) && array_values( $params['arguments'] ) === $params['arguments'] ) {
+				return $this->jsonrpc_error( $id, -32602, 'Invalid tool arguments: expected a JSON object, not a list.' );
+			}
+			$arguments = $params['arguments'];
+		} else {
+			$arguments = array();
+		}
+		$tools = $this->get_all_tools();
 
 		if ( ! isset( $tools[ $tool_name ] ) ) {
 			return $this->jsonrpc_error( $id, -32602, sprintf( 'Unknown tool: %s', $tool_name ) );
@@ -921,6 +1204,11 @@ class MCP_Server {
 		// 1. RBAC + Safe Mode + Scope + WP Capability check.
 		$allowed = RBAC::can_execute_tool( $tool, $auth );
 		if ( is_wp_error( $allowed ) ) {
+			if ( is_array( $http_meta ) && 'praisonai_mcp_insufficient_scope' === $allowed->get_error_code() ) {
+				$allowed_data                    = is_array( $allowed->get_error_data() ) ? $allowed->get_error_data() : array();
+				$http_meta['status']             = 403;
+				$http_meta['insufficient_scope'] = Security::string_arg( $allowed_data['required_scope'] ?? ( $tool['scope'] ?? 'mcp:write' ), 'mcp:write' );
+			}
 			Audit_Log::record(
 				array(
 					'request_id'    => (string) $id,
@@ -1700,8 +1988,8 @@ class MCP_Server {
 	public function get_prompt_messages( $name, $args ) {
 		switch ( $name ) {
 			case 'seo_audit_post':
-				$post_id = absint( $args['post_id'] ?? 0 );
-				$kw      = sanitize_text_field( (string) ( $args['target_keyword'] ?? '' ) );
+				$post_id = Security::bounded_int( $args['post_id'] ?? 0, 0, 0, PHP_INT_MAX );
+				$kw      = sanitize_text_field( Security::string_arg( $args['target_keyword'] ?? '' ) );
 				return array(
 					'description' => 'SEO audit workflow for WordPress post.',
 					'messages'    => array(
@@ -1720,8 +2008,8 @@ class MCP_Server {
 				);
 
 			case 'draft_blog_post':
-				$topic = sanitize_text_field( (string) ( $args['topic'] ?? 'WordPress AI Automation' ) );
-				$tone  = sanitize_text_field( (string) ( $args['tone'] ?? 'clear and authoritative' ) );
+				$topic = sanitize_text_field( Security::string_arg( $args['topic'] ?? 'WordPress AI Automation', 'WordPress AI Automation' ) );
+				$tone  = sanitize_text_field( Security::string_arg( $args['tone'] ?? 'clear and authoritative', 'clear and authoritative' ) );
 				return array(
 					'description' => 'Create a Gutenberg draft with preview link.',
 					'messages'    => array(
@@ -1740,8 +2028,8 @@ class MCP_Server {
 				);
 
 			case 'block_layout_refactor':
-				$post_id = absint( $args['post_id'] ?? 0 );
-				$goal    = sanitize_text_field( (string) ( $args['goal'] ?? 'Improve clarity' ) );
+				$post_id = Security::bounded_int( $args['post_id'] ?? 0, 0, 0, PHP_INT_MAX );
+				$goal    = sanitize_text_field( Security::string_arg( $args['goal'] ?? 'Improve clarity', 'Improve clarity' ) );
 				return array(
 					'description' => 'Targeted block-by-block update workflow.',
 					'messages'    => array(
@@ -1760,7 +2048,7 @@ class MCP_Server {
 				);
 
 			case 'woocommerce_product_optimizer':
-				$cat = sanitize_text_field( (string) ( $args['category'] ?? 'all categories' ) );
+				$cat = sanitize_text_field( Security::string_arg( $args['category'] ?? 'all categories', 'all categories' ) );
 				return array(
 					'description' => 'WooCommerce catalog optimization.',
 					'messages'    => array(
@@ -1864,19 +2152,24 @@ class MCP_Server {
 	/**
 	 * Build a JSON-RPC 2.0 error envelope.
 	 *
-	 * @param mixed  $id      Request ID.
-	 * @param int    $code    Error code.
-	 * @param string $message Error message.
+	 * @param mixed      $id      Request ID.
+	 * @param int        $code    Error code.
+	 * @param string     $message Error message.
+	 * @param mixed|null $data    Optional error data payload.
 	 * @return array
 	 */
-	private function jsonrpc_error( $id, $code, $message ) {
+	private function jsonrpc_error( $id, $code, $message, $data = null ) {
+		$error = array(
+			'code'    => (int) $code,
+			'message' => (string) $message,
+		);
+		if ( null !== $data ) {
+			$error['data'] = $data;
+		}
 		return array(
 			'jsonrpc' => '2.0',
 			'id'      => $id,
-			'error'   => array(
-				'code'    => (int) $code,
-				'message' => (string) $message,
-			),
+			'error'   => $error,
 		);
 	}
 }

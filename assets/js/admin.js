@@ -177,6 +177,7 @@
 	function buildClientGuide(clientId) {
 		const url = cfg.mcpUrl || '';
 		const slug = (cfg.siteName || 'wordpress') + '-mcp';
+		const serverKey = slug.replace(/-/g, '_').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 		const token = mintedToken || 'YOUR_PERSONAL_ACCESS_TOKEN';
 		const authHeader = 'Bearer ' + token;
 
@@ -264,7 +265,7 @@
 					'xAI API: Pass the JSON tools payload below with your Bearer token.',
 				],
 				codeLabel: 'Grok CLI (1-Line Command) & ~/.grok/config.toml',
-				snippet: '# Option A: Grok CLI\ngrok mcp add --transport http ' + slug + ' "' + url + '" --header "Authorization: ' + authHeader + '"\n\n# Option B: ~/.grok/config.toml\n[mcp_servers.' + slug.replace(/-/g, '_') + ']\nurl = "' + url + '"\nheaders = { "Authorization" = "' + authHeader + '" }',
+				snippet: '# Option A: Grok CLI\ngrok mcp add --transport http ' + slug + ' "' + url + '" --header "Authorization: ' + authHeader + '"\n\n# Option B: ~/.grok/config.toml\n[mcp_servers."' + serverKey + '"]\nurl = "' + url + '"\nheaders = { "Authorization" = "' + authHeader + '" }',
 				altLabel: 'xAI API Remote MCP Tool Payload',
 				altSnippet: JSON.stringify({
 					model: 'grok-4',

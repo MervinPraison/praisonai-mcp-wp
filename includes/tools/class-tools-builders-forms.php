@@ -157,7 +157,10 @@ class Tools_Builders_Forms implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_elementor_get_structure( $args ) {
-		$post_id = absint( $args['post_id'] ?? 0 );
+		$post_id = Security::strict_int( $args['post_id'] ?? null );
+		if ( null === $post_id || $post_id < 1 ) {
+			return new \WP_Error( 'invalid_param', __( 'post_id must be a positive integer.', 'praisonai-mcp' ) );
+		}
 		if ( ! current_user_can( 'edit_post', $post_id ) ) {
 			return new \WP_Error( 'forbidden', __( 'Permission denied.', 'praisonai-mcp' ) );
 		}
@@ -178,17 +181,20 @@ class Tools_Builders_Forms implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_elementor_update_widget( $args ) {
-		$post_id      = absint( $args['post_id'] ?? 0 );
-		$element_id   = sanitize_text_field( (string) ( $args['element_id'] ?? '' ) );
-		$setting_key  = sanitize_key( (string) ( $args['setting_key'] ?? '' ) );
-		$value        = wp_kses_post( (string) ( $args['value'] ?? '' ) );
+		$post_id = Security::strict_int( $args['post_id'] ?? null );
+		if ( null === $post_id || $post_id < 1 ) {
+			return new \WP_Error( 'invalid_param', __( 'post_id must be a positive integer.', 'praisonai-mcp' ) );
+		}
+		$element_id   = sanitize_text_field( Security::string_arg( $args['element_id'] ?? '' ) );
+		$setting_key  = sanitize_key( Security::string_arg( $args['setting_key'] ?? '' ) );
+		$value        = wp_kses_post( Security::string_arg( $args['value'] ?? '' ) );
 		$allowed_keys = array( 'title', 'editor', 'text', 'description_text', 'title_text', 'button_text' );
 
 		if ( ! in_array( $setting_key, $allowed_keys, true ) ) {
 			return new \WP_Error( 'invalid_setting_key', __( 'Unsupported Elementor widget setting_key.', 'praisonai-mcp' ) );
 		}
 
-		$post = $post_id ? get_post( $post_id ) : null;
+		$post = get_post( $post_id );
 		if ( ! $post ) {
 			return new \WP_Error( 'not_found', __( 'Post not found.', 'praisonai-mcp' ) );
 		}
@@ -235,7 +241,10 @@ class Tools_Builders_Forms implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_acf_get_fields( $args ) {
-		$post_id = absint( $args['post_id'] ?? 0 );
+		$post_id = Security::strict_int( $args['post_id'] ?? null );
+		if ( null === $post_id || $post_id < 1 ) {
+			return new \WP_Error( 'invalid_param', __( 'post_id must be a positive integer.', 'praisonai-mcp' ) );
+		}
 		if ( ! current_user_can( 'edit_post', $post_id ) ) {
 			return new \WP_Error( 'forbidden', __( 'Permission denied.', 'praisonai-mcp' ) );
 		}
@@ -253,9 +262,12 @@ class Tools_Builders_Forms implements Tool_Provider {
 		if ( ! function_exists( 'update_field' ) ) {
 			return new \WP_Error( 'acf_unavailable', __( 'Advanced Custom Fields is not active.', 'praisonai-mcp' ) );
 		}
-		$post_id    = absint( $args['post_id'] ?? 0 );
-		$field_name = (string) ( $args['field_name'] ?? '' );
-		$post       = $post_id ? get_post( $post_id ) : null;
+		$post_id = Security::strict_int( $args['post_id'] ?? null );
+		if ( null === $post_id || $post_id < 1 ) {
+			return new \WP_Error( 'invalid_param', __( 'post_id must be a positive integer.', 'praisonai-mcp' ) );
+		}
+		$field_name = Security::string_arg( $args['field_name'] ?? '' );
+		$post       = get_post( $post_id );
 		if ( ! $post ) {
 			return new \WP_Error( 'not_found', __( 'Post not found.', 'praisonai-mcp' ) );
 		}
@@ -279,7 +291,7 @@ class Tools_Builders_Forms implements Tool_Provider {
 		}
 
 		$snapshot_id = Snapshots::capture_post( $post_id, 'acf_update_field' );
-		update_field( $field_name, wp_kses_post( (string) ( $args['value'] ?? '' ) ), $post_id );
+		update_field( $field_name, wp_kses_post( Security::string_arg( $args['value'] ?? '' ) ), $post_id );
 		Tools_Site_Admin::maybe_auto_flush_cache();
 
 		return array( 'updated' => true, 'post_id' => $post_id, 'field_name' => $field_name, '_snapshot_id' => $snapshot_id );
@@ -332,9 +344,12 @@ class Tools_Builders_Forms implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_forms_get_entries( $args ) {
-		$provider = sanitize_key( (string) ( $args['provider'] ?? '' ) );
-		$form_id  = absint( $args['form_id'] ?? 0 );
-		$limit    = min( 100, max( 1, absint( $args['limit'] ?? 20 ) ) );
+		$provider = sanitize_key( Security::string_arg( $args['provider'] ?? '' ) );
+		$form_id  = Security::strict_int( $args['form_id'] ?? null );
+		if ( null === $form_id || $form_id < 1 ) {
+			return new \WP_Error( 'invalid_param', __( 'form_id must be a positive integer.', 'praisonai-mcp' ) );
+		}
+		$limit    = Security::bounded_int( $args['limit'] ?? 20, 20, 1, 100 );
 		$entries  = array();
 
 		if ( 'gravity_forms' === $provider && class_exists( 'GFAPI' ) ) {
@@ -401,8 +416,8 @@ class Tools_Builders_Forms implements Tool_Provider {
 					}
 				}
 				$widgets[] = array(
-					'id'          => (string) ( $node['id'] ?? '' ),
-					'widget_type' => (string) ( $node['widgetType'] ?? '' ),
+					'id'          => Security::string_arg( $node['id'] ?? '' ),
+					'widget_type' => Security::string_arg( $node['widgetType'] ?? '' ),
 					'content'     => $excerpt,
 				);
 			}
@@ -428,7 +443,7 @@ class Tools_Builders_Forms implements Tool_Provider {
 				continue;
 			}
 			if ( ( $node['id'] ?? '' ) === $element_id && 'widget' === ( $node['elType'] ?? '' ) ) {
-				$widget_type = strtolower( (string) ( $node['widgetType'] ?? '' ) );
+				$widget_type = strtolower( Security::string_arg( $node['widgetType'] ?? '' ) );
 				if ( in_array( $widget_type, array( 'html', 'shortcode' ), true ) ) {
 					$blocked = true;
 					return false;

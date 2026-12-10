@@ -112,6 +112,15 @@ class Prompt_Guard {
 	 */
 	private static function scan_recursive( $value, $path, &$findings, $depth = 0 ) {
 		if ( $depth > 16 ) {
+			foreach ( $findings as $existing ) {
+				if ( isset( $existing['rule'] ) && 'excessive_nesting' === $existing['rule'] ) {
+					return;
+				}
+			}
+			$findings[] = array(
+				'rule' => 'excessive_nesting',
+				'path' => '' === $path ? 'root' : $path,
+			);
 			return;
 		}
 		if ( is_array( $value ) ) {

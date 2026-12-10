@@ -89,8 +89,8 @@ class Tools_SEO implements Tool_Provider {
 					'type'       => 'object',
 					'required'   => array( 'post_id' ),
 					'properties' => array(
-						'post_id' => array( 'type' => 'integer' ),
-						'provider' => array( 'type' => 'string', 'enum' => array( 'auto', 'praison_aiseo', 'praison_seo', 'yoast', 'rank_math', 'seopress' ), 'default' => 'auto' ),
+						'post_id'  => array( 'type' => 'integer' ),
+						'provider' => array( 'type' => 'string', 'enum' => array( 'auto', 'praison_aiseo', 'praison_seo', 'yoast', 'rank_math', 'aioseo', 'seopress' ), 'default' => 'auto' ),
 					),
 				),
 				'callback'    => array( $this, 'tool_get_post_meta' ),
@@ -98,7 +98,7 @@ class Tools_SEO implements Tool_Provider {
 			array(
 				'name'        => 'seo_update_post_meta',
 				'module'      => 'seo',
-				'description' => 'Update SEO title, meta description, focus keywords, canonical URL, and robots directives (supports Praison SEO WordPress zeo_* keys, Yoast, Rank Math, SEOPress). Captures 72h snapshot.',
+				'description' => 'Update SEO title, meta description, focus keywords, canonical URL, and robots directives (supports Praison SEO WordPress zeo_* keys, Yoast, Rank Math, AIOSEO, SEOPress). Captures 72h snapshot.',
 				'capability'  => 'edit_posts',
 				'scope'       => 'mcp:seo',
 				'annotations' => array( 'readOnlyHint' => false, 'destructiveHint' => false, 'idempotentHint' => true, 'openWorldHint' => false ),
@@ -107,7 +107,7 @@ class Tools_SEO implements Tool_Provider {
 					'required'   => array( 'post_id' ),
 					'properties' => array(
 						'post_id'     => array( 'type' => 'integer' ),
-						'provider'    => array( 'type' => 'string', 'enum' => array( 'auto', 'praison_aiseo', 'praison_seo', 'yoast', 'rank_math', 'seopress' ), 'default' => 'auto' ),
+						'provider'    => array( 'type' => 'string', 'enum' => array( 'auto', 'praison_aiseo', 'praison_seo', 'yoast', 'rank_math', 'aioseo', 'seopress' ), 'default' => 'auto' ),
 						'title'       => array( 'type' => 'string' ),
 						'description' => array( 'type' => 'string' ),
 						'keywords'    => array( 'type' => 'string' ),
@@ -177,15 +177,18 @@ class Tools_SEO implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_get_post_meta( $args ) {
-		$post_id = absint( $args['post_id'] ?? 0 );
-		if ( ! $post_id || ! get_post( $post_id ) ) {
+		$post_id = Security::strict_int( $args['post_id'] ?? null );
+		if ( null === $post_id || $post_id < 1 ) {
+			return new \WP_Error( 'invalid_param', __( 'post_id must be a positive integer.', 'praisonai-mcp' ) );
+		}
+		if ( ! get_post( $post_id ) ) {
 			return new \WP_Error( 'not_found', __( 'Post not found.', 'praisonai-mcp' ) );
 		}
 		if ( ! current_user_can( 'edit_post', $post_id ) ) {
 			return new \WP_Error( 'forbidden', __( 'Permission denied.', 'praisonai-mcp' ) );
 		}
 
-		$provider = sanitize_key( (string) ( $args['provider'] ?? 'auto' ) );
+		$provider = sanitize_key( Security::string_arg( $args['provider'] ?? 'auto', 'auto' ) );
 		if ( 'auto' === $provider ) {
 			$provider = self::detect_active_seo_plugins()['primary'];
 		}
@@ -196,10 +199,10 @@ class Tools_SEO implements Tool_Provider {
 		return array(
 			'post_id'     => $post_id,
 			'provider'    => $provider,
-			'title'       => (string) get_post_meta( $post_id, $keys['title'], true ),
-			'description' => (string) get_post_meta( $post_id, $keys['description'], true ),
-			'keywords'    => (string) get_post_meta( $post_id, $keys['keywords'], true ),
-			'canonical'   => (string) get_post_meta( $post_id, $keys['canonical'], true ),
+			'title'       => Security::string_arg( get_post_meta( $post_id, $keys['title'], true ) ),
+			'description' => Security::string_arg( get_post_meta( $post_id, $keys['description'], true ) ),
+			'keywords'    => Security::string_arg( get_post_meta( $post_id, $keys['keywords'], true ) ),
+			'canonical'   => Security::string_arg( get_post_meta( $post_id, $keys['canonical'], true ) ),
 			'robots'      => self::format_robots_for_read( $provider, $raw_robots ),
 		);
 	}
@@ -211,8 +214,11 @@ class Tools_SEO implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_update_post_meta( $args ) {
-		$post_id = absint( $args['post_id'] ?? 0 );
-		$post    = $post_id ? get_post( $post_id ) : null;
+		$post_id = Security::strict_int( $args['post_id'] ?? null );
+		if ( null === $post_id || $post_id < 1 ) {
+			return new \WP_Error( 'invalid_param', __( 'post_id must be a positive integer.', 'praisonai-mcp' ) );
+		}
+		$post = get_post( $post_id );
 		if ( ! $post ) {
 			return new \WP_Error( 'not_found', __( 'Post not found.', 'praisonai-mcp' ) );
 		}
@@ -227,14 +233,17 @@ class Tools_SEO implements Tool_Provider {
 
 		$canonical_val = null;
 		if ( isset( $args['canonical'] ) ) {
-			$raw_canonical = trim( (string) $args['canonical'] );
+			if ( ! is_scalar( $args['canonical'] ) ) {
+				return new \WP_Error( 'invalid_canonical', __( 'Canonical URL must be a valid HTTP or HTTPS URL.', 'praisonai-mcp' ) );
+			}
+			$raw_canonical = trim( Security::string_arg( $args['canonical'] ) );
 			$canonical_val = '' === $raw_canonical ? '' : esc_url_raw( $raw_canonical, array( 'http', 'https' ) );
 			if ( '' !== $raw_canonical && '' === $canonical_val ) {
 				return new \WP_Error( 'invalid_canonical', __( 'Canonical URL must be a valid HTTP or HTTPS URL.', 'praisonai-mcp' ) );
 			}
 		}
 
-		$provider = sanitize_key( (string) ( $args['provider'] ?? 'auto' ) );
+		$provider = sanitize_key( Security::string_arg( $args['provider'] ?? 'auto', 'auto' ) );
 		if ( 'auto' === $provider ) {
 			$provider = self::detect_active_seo_plugins()['primary'];
 		}
@@ -244,17 +253,17 @@ class Tools_SEO implements Tool_Provider {
 		$updated     = array();
 
 		if ( isset( $args['title'] ) ) {
-			$val = sanitize_text_field( (string) $args['title'] );
+			$val = sanitize_text_field( Security::string_arg( $args['title'] ) );
 			update_post_meta( $post_id, wp_slash( $keys['title'] ), wp_slash( $val ) );
 			$updated['title'] = $val;
 		}
 		if ( isset( $args['description'] ) ) {
-			$val = sanitize_textarea_field( (string) $args['description'] );
+			$val = sanitize_textarea_field( Security::string_arg( $args['description'] ) );
 			update_post_meta( $post_id, wp_slash( $keys['description'] ), wp_slash( $val ) );
 			$updated['description'] = $val;
 		}
 		if ( isset( $args['keywords'] ) ) {
-			$val = sanitize_text_field( (string) $args['keywords'] );
+			$val = sanitize_text_field( Security::string_arg( $args['keywords'] ) );
 			update_post_meta( $post_id, wp_slash( $keys['keywords'] ), wp_slash( $val ) );
 			$updated['keywords'] = $val;
 		}
@@ -264,7 +273,8 @@ class Tools_SEO implements Tool_Provider {
 		}
 		if ( isset( $args['robots'] ) ) {
 			$allowed     = array( 'index, follow', 'index, nofollow', 'noindex, follow', 'noindex, nofollow' );
-			$robots_norm = in_array( $args['robots'], $allowed, true ) ? $args['robots'] : 'index, follow';
+			$robots_raw  = Security::string_arg( $args['robots'] );
+			$robots_norm = in_array( $robots_raw, $allowed, true ) ? $robots_raw : 'index, follow';
 			$stored      = self::format_robots_for_storage( $provider, $robots_norm );
 			update_post_meta( $post_id, wp_slash( $keys['robots'] ), wp_slash( $stored ) );
 			$updated['robots'] = $robots_norm;
@@ -288,8 +298,11 @@ class Tools_SEO implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_audit_post( $args ) {
-		$post_id = absint( $args['post_id'] ?? 0 );
-		$post    = get_post( $post_id );
+		$post_id = Security::strict_int( $args['post_id'] ?? null );
+		if ( null === $post_id || $post_id < 1 ) {
+			return new \WP_Error( 'invalid_param', __( 'post_id must be a positive integer.', 'praisonai-mcp' ) );
+		}
+		$post = get_post( $post_id );
 		if ( ! $post ) {
 			return new \WP_Error( 'not_found', __( 'Post not found.', 'praisonai-mcp' ) );
 		}
@@ -303,7 +316,7 @@ class Tools_SEO implements Tool_Provider {
 		}
 		$title    = '' !== $seo['title'] ? $seo['title'] : $post->post_title;
 		$desc     = (string) $seo['description'];
-		$keyword  = trim( (string) ( $args['target_keyword'] ?? $seo['keywords'] ) );
+		$keyword  = trim( Security::string_arg( $args['target_keyword'] ?? $seo['keywords'], (string) $seo['keywords'] ) );
 		$html     = (string) $post->post_content;
 		$plain    = trim( wp_strip_all_tags( $html ) );
 		$words    = '' === $plain ? 0 : str_word_count( $plain );
@@ -343,7 +356,7 @@ class Tools_SEO implements Tool_Provider {
 		$missing_alt = 0;
 		foreach ( $imgs[0] as $img_tag ) {
 			if ( ! preg_match( '/\balt\s*=\s*["\'][^"\']+["\']/i', $img_tag ) ) {
-				$missing_alt++;
+				++$missing_alt;
 			}
 		}
 		if ( $missing_alt > 0 ) {
@@ -380,7 +393,7 @@ class Tools_SEO implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_bulk_audit( $args ) {
-		$post_type = sanitize_key( (string) ( $args['post_type'] ?? 'post' ) );
+		$post_type = sanitize_key( Security::string_arg( $args['post_type'] ?? 'post', '' ) );
 		$pto       = get_post_type_object( $post_type );
 		if ( ! $pto || ! is_post_type_viewable( $pto ) ) {
 			return new \WP_Error( 'invalid_post_type', __( 'Post type must be a registered public viewable post type.', 'praisonai-mcp' ) );
@@ -390,7 +403,7 @@ class Tools_SEO implements Tool_Provider {
 			array(
 				'post_type'      => $post_type,
 				'post_status'    => 'publish',
-				'posts_per_page' => min( 100, max( 1, absint( $args['limit'] ?? 25 ) ) ),
+				'posts_per_page' => Security::bounded_int( $args['limit'] ?? 25, 25, 1, 100 ),
 			)
 		);
 		$results = array();
@@ -422,6 +435,7 @@ class Tools_SEO implements Tool_Provider {
 
 		switch ( $provider ) {
 			case 'yoast':
+			case 'aioseo':
 				return $is_noindex ? '1' : '';
 			case 'rank_math':
 				return array(
@@ -444,11 +458,21 @@ class Tools_SEO implements Tool_Provider {
 	 */
 	private static function format_robots_for_read( $provider, $raw_robots ) {
 		if ( is_array( $raw_robots ) ) {
-			return implode( ', ', array_map( 'strval', $raw_robots ) );
+			return implode( ', ', array_map( array( Security::class, 'string_arg' ), $raw_robots ) );
 		}
-		$val = (string) $raw_robots;
+		$val = Security::string_arg( $raw_robots );
 		if ( 'yoast' === $provider ) {
 			return '1' === $val ? 'noindex' : ( '' === $val ? '' : $val );
+		}
+		if ( 'aioseo' === $provider ) {
+			$lower = strtolower( $val );
+			if ( '1' === $val || 'true' === $lower ) {
+				return 'noindex';
+			}
+			if ( '' === $val || '0' === $val || 'false' === $lower ) {
+				return '';
+			}
+			return $val;
 		}
 		if ( 'seopress' === $provider ) {
 			return 'yes' === $val ? 'noindex' : ( '' === $val ? '' : $val );
@@ -488,6 +512,14 @@ class Tools_SEO implements Tool_Provider {
 					'keywords'    => 'rank_math_focus_keyword',
 					'canonical'   => 'rank_math_canonical_url',
 					'robots'      => 'rank_math_robots',
+				);
+			case 'aioseo':
+				return array(
+					'title'       => '_aioseo_title',
+					'description' => '_aioseo_description',
+					'keywords'    => '_aioseo_keywords',
+					'canonical'   => '_aioseo_canonical_url',
+					'robots'      => '_aioseo_robots_noindex',
 				);
 			case 'seopress':
 				return array(

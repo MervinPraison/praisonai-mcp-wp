@@ -9,6 +9,25 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
+/**
+ * Template variables injected by PraisonAI_MCP\Admin\Admin::render_dashboard().
+ *
+ * @var array<string, mixed>              $settings
+ * @var array<string, mixed>              $rbac
+ * @var array<string, array<string,mixed>> $tools
+ * @var array<string, mixed>              $stats
+ * @var array<string, mixed>              $posture
+ * @var array<int, array<string, mixed>>  $approvals
+ * @var array<int, array<string, mixed>>  $snapshots
+ * @var array<int, array<string, mixed>>  $audit_logs
+ * @var array<int, array<string, mixed>>  $oauth_clients
+ * @var array<int, array<string, mixed>>  $active_tokens
+ * @var string                            $mcp_endpoint
+ * @var array<string, array<string,mixed>> $wp_roles
+ * @var array<string, int>                $modules
+ * @var array<string, bool>               $integrations
+ * @var string                            $active_tab
+ */
 call_user_func(
 	static function ( $settings, $rbac, $tools, $stats, $posture, $approvals, $snapshots, $audit_logs, $oauth_clients, $active_tokens, $mcp_endpoint, $wp_roles, $modules, $integrations, $active_tab ) {
 

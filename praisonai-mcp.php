@@ -3,7 +3,7 @@
  * Plugin Name:       PraisonAI MCP
  * Plugin URI:        https://github.com/MervinPraison/praisonai-mcp-wp
  * Description:       Model Context Protocol (MCP) server for WordPress with self-hosted OAuth 2.1, RBAC, DLP, HITL approvals, tamper-evident audit chain, 72h undo, and guided AI client onboarding.
- * Version:           1.0.4
+ * Version:           1.0.5
  * Requires at least: 6.4
  * Requires PHP:      7.4
  * Author:            Mervin Praison
@@ -19,7 +19,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'PRAISONAI_MCP_VERSION', '1.0.4' );
+define( 'PRAISONAI_MCP_VERSION', '1.0.5' );
 define( 'PRAISONAI_MCP_FILE', __FILE__ );
 define( 'PRAISONAI_MCP_DIR', plugin_dir_path( __FILE__ ) );
 define( 'PRAISONAI_MCP_URL', plugin_dir_url( __FILE__ ) );
@@ -80,7 +80,7 @@ function praisonai_mcp_activate( $network_wide = false ) {
 		foreach ( $site_ids as $site_id ) {
 			switch_to_blog( (int) $site_id );
 			try {
-				\PraisonAI_MCP\Installer::activate();
+				\PraisonAI_MCP\Installer::activate( false );
 			} finally {
 				restore_current_blog();
 			}
@@ -108,7 +108,7 @@ function praisonai_mcp_deactivate( $network_wide = false ) {
 		foreach ( $site_ids as $site_id ) {
 			switch_to_blog( (int) $site_id );
 			try {
-				\PraisonAI_MCP\Installer::deactivate();
+				\PraisonAI_MCP\Installer::deactivate( false );
 			} finally {
 				restore_current_blog();
 			}
@@ -138,12 +138,35 @@ function praisonai_mcp_initialize_site( $new_site ) {
 
 	switch_to_blog( (int) $new_site->blog_id );
 	try {
-		\PraisonAI_MCP\Installer::activate();
+		\PraisonAI_MCP\Installer::activate( false );
 	} finally {
 		restore_current_blog();
 	}
 }
 add_action( 'wp_initialize_site', 'praisonai_mcp_initialize_site', 20 );
+
+/**
+ * Append plugin custom tables to WordPress Multisite sub-site deletion cleanup.
+ *
+ * @param string[] $tables  Tables scheduled for deletion.
+ * @param int      $blog_id Multisite blog ID being deleted.
+ * @return string[]
+ */
+function praisonai_mcp_wpmu_drop_tables( $tables, $blog_id ) {
+	global $wpdb;
+
+	$prefix        = $wpdb->get_blog_prefix( (int) $blog_id );
+	$plugin_tables = array(
+		$prefix . 'praisonai_mcp_oauth_clients',
+		$prefix . 'praisonai_mcp_tokens',
+		$prefix . 'praisonai_mcp_audit_logs',
+		$prefix . 'praisonai_mcp_approvals',
+		$prefix . 'praisonai_mcp_snapshots',
+	);
+
+	return array_values( array_unique( array_merge( (array) $tables, $plugin_tables ) ) );
+}
+add_filter( 'wpmu_drop_tables', 'praisonai_mcp_wpmu_drop_tables', 10, 2 );
 
 /**
  * Bootstrap the plugin.

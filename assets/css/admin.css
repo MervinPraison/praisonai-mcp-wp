@@ -664,12 +664,42 @@
 .pmcp-pill--blocked,
 .pmcp-pill--error,
 .pmcp-pill--failed,
-.pmcp-pill--rejected { background: var(--pmcp-danger-bg); color: var(--pmcp-danger); }
+.pmcp-pill--rejected,
+.pmcp-pill--rate_limited { background: var(--pmcp-danger-bg); color: var(--pmcp-danger); }
 .pmcp-pill--executing { background: #dbeafe; color: #1d4ed8; }
 .pmcp-pill--expired { background: #f1f5f9; color: #475569; }
 .pmcp-pill--pending,
 .pmcp-pill--pending_approval,
-.pmcp-pill--dry_run { background: var(--pmcp-warn-bg); color: var(--pmcp-warn); }
+.pmcp-pill--dry_run,
+.pmcp-pill--warning { background: var(--pmcp-warn-bg); color: var(--pmcp-warn); }
+
+.pmcp-approval-args summary {
+	cursor: pointer;
+	font-weight: 600;
+	font-size: 0.82rem;
+	color: var(--pmcp-accent);
+}
+
+.pmcp-code-block {
+	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+	font-size: 0.78rem;
+	background: #0f172a;
+	color: #e2e8f0;
+	padding: 0.65rem 0.8rem;
+	border-radius: 6px;
+	overflow: auto;
+	max-block-size: 240px;
+	max-inline-size: 420px;
+	margin: 0.45rem 0 0;
+	white-space: pre-wrap;
+	word-break: break-word;
+}
+
+.pmcp-code-block code {
+	background: transparent;
+	color: inherit;
+	padding: 0;
+}
 
 /* Responsive Accessible Tables with Sticky Headers & Container Query Card Fallback */
 .pmcp-table-wrapper {
@@ -815,6 +845,26 @@
 .pmcp-consent-card {
 	max-inline-size: 520px;
 	background: #ffffff;
+}
+
+.pmcp-scope-list {
+	list-style: none;
+	margin: 0.5rem 0 1rem;
+	padding: 0;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.45rem;
+}
+
+.pmcp-scope-list li code {
+	display: inline-block;
+	background: var(--pmcp-accent-soft, #eef2ff);
+	color: var(--pmcp-accent, #4f46e5);
+	border: 1px solid #c7d2fe;
+	border-radius: 6px;
+	padding: 0.25rem 0.6rem;
+	font-size: 0.82rem;
+	font-weight: 600;
 }
 
 .pmcp-actions-row {

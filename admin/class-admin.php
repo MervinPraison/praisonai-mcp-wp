@@ -284,7 +284,7 @@ class Admin {
 		}
 
 		$user   = wp_get_current_user();
-		$scopes = array_filter( explode( ' ', OAuth_Server::sanitize_scopes( $params['scope'] ) ) );
+		$scopes = array_filter( explode( ' ', OAuth_Server::intersect_client_scopes( $params['scope'], $client ) ) );
 		?>
 		<div class="wrap pmcp-consent-wrap">
 			<div class="pmcp-card pmcp-consent-card">

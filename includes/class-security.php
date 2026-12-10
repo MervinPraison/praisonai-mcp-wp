@@ -74,12 +74,59 @@ class Security {
 	}
 
 	/**
+	 * Coerce a scalar argument to string safely without triggering Array to string conversion warnings.
+	 *
+	 * @param mixed  $value   Untrusted input value.
+	 * @param string $default Default string if input is not scalar.
+	 * @return string
+	 */
+	// phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.defaultFound -- Matches shared API contract.
+	public static function string_arg( $value, $default = '' ) {
+		return is_scalar( $value ) ? (string) $value : (string) $default;
+	}
+
+	/**
+	 * Strictly parse an integer from an int or integer-only string (rejects floats, bools, arrays, non-numeric strings).
+	 *
+	 * @param mixed $value Untrusted input value.
+	 * @return int|null
+	 */
+	public static function strict_int( $value ) {
+		if ( is_int( $value ) ) {
+			return $value;
+		}
+		if ( is_string( $value ) && 1 === preg_match( '/^-?\d+$/', trim( $value ) ) ) {
+			return (int) trim( $value );
+		}
+		return null;
+	}
+
+	/**
+	 * Strictly parse and clamp an integer argument between $min and $max, falling back to $default.
+	 *
+	 * @param mixed $value   Untrusted input value.
+	 * @param int   $default Default value when input is not a strict integer.
+	 * @param int   $min     Minimum allowed value.
+	 * @param int   $max     Maximum allowed value.
+	 * @return int
+	 */
+	// phpcs:ignore Universal.NamingConventions.NoReservedKeywordParameterNames.defaultFound -- Matches shared API contract.
+	public static function bounded_int( $value, $default, $min, $max ) {
+		$n = self::strict_int( $value );
+		if ( null === $n ) {
+			return (int) $default;
+		}
+		return max( (int) $min, min( (int) $max, $n ) );
+	}
+
+	/**
 	 * Generate a cryptographically secure URL-safe random token.
 	 *
 	 * @param int $bytes Entropy byte length (default 32 bytes = 256 bits).
 	 * @return string
 	 */
 	public static function generate_token( $bytes = 32 ) {
+		// phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode -- URL-safe token encoding.
 		return rtrim( strtr( base64_encode( random_bytes( max( 16, (int) $bytes ) ) ), '+/', '-_' ), '=' );
 	}
 
@@ -534,7 +581,7 @@ class Security {
 	 */
 	public static function filter_allowed_cors_headers( $allow_headers ) {
 		$allow_headers = is_array( $allow_headers ) ? $allow_headers : array();
-		foreach ( array( 'Mcp-Session-Id', 'MCP-Protocol-Version' ) as $hdr ) {
+		foreach ( array( 'Mcp-Session-Id', 'MCP-Protocol-Version', 'Accept', 'Last-Event-ID' ) as $hdr ) {
 			if ( ! in_array( $hdr, $allow_headers, true ) ) {
 				$allow_headers[] = $hdr;
 			}
@@ -561,11 +608,12 @@ class Security {
 	/**
 	 * Apply mandatory security & strict CORS headers to a REST response.
 	 *
-	 * @param \WP_REST_Response $response  Response object.
-	 * @param array             $rate_info Optional rate limit metadata.
+	 * @param \WP_REST_Response     $response  Response object.
+	 * @param array                 $rate_info Optional rate limit metadata.
+	 * @param \WP_REST_Request|null $request   Optional REST request for Origin inspection.
 	 * @return \WP_REST_Response
 	 */
-	public static function apply_security_headers( $response, $rate_info = array() ) {
+	public static function apply_security_headers( $response, $rate_info = array(), $request = null ) {
 		$response->header( 'X-Content-Type-Options', 'nosniff' );
 		$response->header( 'X-Frame-Options', 'DENY' );
 		$response->header( 'Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0' );
@@ -585,7 +633,7 @@ class Security {
 			}
 		}
 
-		$origin = self::get_request_origin();
+		$origin = self::get_request_origin( $request );
 		if ( '' !== $origin ) {
 			$response->header( 'Vary', 'Origin' );
 			if ( self::is_origin_allowed( $origin ) ) {
@@ -593,7 +641,7 @@ class Security {
 				if ( '' !== $clean_origin ) {
 					$response->header( 'Access-Control-Allow-Origin', $clean_origin );
 					$response->header( 'Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS' );
-					$response->header( 'Access-Control-Allow-Headers', 'Authorization, Content-Type, Mcp-Session-Id, MCP-Protocol-Version, Accept' );
+					$response->header( 'Access-Control-Allow-Headers', 'Authorization, Content-Type, Mcp-Session-Id, MCP-Protocol-Version, Accept, Last-Event-ID' );
 					$response->header( 'Access-Control-Expose-Headers', 'Mcp-Session-Id, MCP-Protocol-Version, WWW-Authenticate, X-RateLimit-Limit, X-RateLimit-Remaining' );
 				}
 			}
@@ -641,7 +689,7 @@ class Security {
 				if ( '' !== $clean_origin ) {
 					header( 'Access-Control-Allow-Origin: ' . $clean_origin );
 					header( 'Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS' );
-					header( 'Access-Control-Allow-Headers: Authorization, Content-Type, Mcp-Session-Id, MCP-Protocol-Version, Accept' );
+					header( 'Access-Control-Allow-Headers: Authorization, Content-Type, Mcp-Session-Id, MCP-Protocol-Version, Accept, Last-Event-ID' );
 					header( 'Access-Control-Expose-Headers: Mcp-Session-Id, MCP-Protocol-Version, WWW-Authenticate, X-RateLimit-Limit, X-RateLimit-Remaining' );
 				}
 			}

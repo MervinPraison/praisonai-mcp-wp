@@ -8,6 +8,7 @@
 namespace PraisonAI_MCP\Tools;
 
 use PraisonAI_MCP\Approvals;
+use PraisonAI_MCP\Security;
 use PraisonAI_MCP\Snapshots;
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -49,7 +50,7 @@ class Tools_Governance implements Tool_Provider {
 					),
 				),
 				'callback'    => static function ( $args, $auth = array() ) {
-					$items = Snapshots::list_snapshots( absint( $args['limit'] ?? 25 ), is_array( $auth ) ? $auth : array() );
+					$items = Snapshots::list_snapshots( Security::bounded_int( $args['limit'] ?? 25, 25, 1, 100 ), is_array( $auth ) ? $auth : array() );
 					return array( 'count' => count( $items ), 'snapshots' => $items );
 				},
 			),
@@ -68,7 +69,11 @@ class Tools_Governance implements Tool_Provider {
 					),
 				),
 				'callback'    => static function ( $args, $auth = array() ) {
-					return Snapshots::restore( $args['snapshot_id'] ?? '', is_array( $auth ) ? $auth : array() );
+					$raw_id = $args['snapshot_id'] ?? '';
+					if ( ! is_scalar( $raw_id ) ) {
+						return new \WP_Error( 'invalid_param', __( 'snapshot_id must be a snapshot UUID or positive integer.', 'praisonai-mcp' ) );
+					}
+					return Snapshots::restore( $raw_id, is_array( $auth ) ? $auth : array() );
 				},
 			),
 			array(
@@ -86,7 +91,10 @@ class Tools_Governance implements Tool_Provider {
 					),
 				),
 				'callback'    => static function ( $args, $auth ) {
-					$row = Approvals::get_by_uuid( (string) ( $args['approval_id'] ?? '' ) );
+					if ( isset( $args['approval_id'] ) && ! is_scalar( $args['approval_id'] ) ) {
+						return new \WP_Error( 'invalid_param', __( 'approval_id must be a string.', 'praisonai-mcp' ) );
+					}
+					$row = Approvals::get_by_uuid( Security::string_arg( $args['approval_id'] ?? '' ) );
 					if ( ! $row ) {
 						return new \WP_Error( 'not_found', __( 'Approval request not found.', 'praisonai-mcp' ) );
 					}
