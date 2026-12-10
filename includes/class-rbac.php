@@ -17,33 +17,6 @@ if ( ! defined( 'ABSPATH' ) ) {
 class RBAC {
 
 	/**
-	 * MCP tools that perform remote site administration (disabled unless explicitly opted in).
-	 *
-	 * @return string[]
-	 */
-	public static function get_remote_admin_tool_names() {
-		return array(
-			'toggle_plugin',
-			'update_user_role',
-			'delete_user',
-			'update_site_option',
-			'get_site_option',
-			'flush_rewrite_rules',
-			'rest_call_endpoint',
-			'read_debug_log',
-			'db_list_tables',
-		);
-	}
-
-	/**
-	 * @param string $tool_name Tool name.
-	 * @return bool
-	 */
-	public static function is_remote_admin_tool( $tool_name ) {
-		return in_array( (string) $tool_name, self::get_remote_admin_tool_names(), true );
-	}
-
-	/**
 	 * Get RBAC configuration merged with defaults.
 	 *
 	 * @return array
@@ -73,14 +46,6 @@ class RBAC {
 		// 1. Global kill-switch per tool.
 		if ( in_array( $name, (array) ( $policy['disabled_tools'] ?? array() ), true ) ) {
 			return new \WP_Error( 'praisonai_mcp_tool_disabled', __( 'This tool is disabled by site policy.', 'praisonai-mcp' ) );
-		}
-
-		// 1b. Remote site administration tools require explicit administrator opt-in (off by default).
-		if ( self::is_remote_admin_tool( $name ) && empty( $settings['remote_admin_tools_enabled'] ) ) {
-			return new \WP_Error(
-				'praisonai_mcp_remote_admin_disabled',
-				__( 'This remote site administration tool is disabled. Enable it under PraisonAI MCP → Security only if you intend to delegate admin actions to a connected AI client.', 'praisonai-mcp' )
-			);
 		}
 
 		// 2. Read-only Safe Mode blocks all mutating tools.

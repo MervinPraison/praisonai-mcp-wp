@@ -21,7 +21,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 class Tools_Site_Admin implements Tool_Provider {
 
 	/**
-	 * Site options that may be read or updated via MCP when remote admin tools are enabled.
+	 * Site options that may be read or updated via MCP (non-sensitive display and editorial settings only).
 	 *
 	 * @var array
 	 */
@@ -118,7 +118,7 @@ class Tools_Site_Admin implements Tool_Provider {
 			array(
 				'name'        => 'list_users',
 				'module'      => 'site_admin',
-				'description' => 'List WordPress users and their roles (emails automatically masked when DLP is enabled).',
+				'description' => 'List WordPress users and their roles (read-only; emails automatically masked when DLP is enabled).',
 				'capability'  => 'list_users',
 				'scope'       => 'mcp:admin',
 				'annotations' => array( 'readOnlyHint' => true, 'destructiveHint' => false, 'idempotentHint' => true, 'openWorldHint' => false ),
@@ -132,65 +132,14 @@ class Tools_Site_Admin implements Tool_Provider {
 				'callback'    => array( $this, 'tool_list_users' ),
 			),
 			array(
-				'name'        => 'update_user_role',
-				'module'      => 'site_admin',
-				'description' => 'Change a WordPress user role (high-risk; HITL approval gated by default).',
-				'capability'  => 'promote_users',
-				'scope'       => 'mcp:admin',
-				'annotations' => array( 'readOnlyHint' => false, 'destructiveHint' => true, 'idempotentHint' => true, 'openWorldHint' => false ),
-				'inputSchema' => array(
-					'type'       => 'object',
-					'required'   => array( 'user_id', 'role' ),
-					'properties' => array(
-						'user_id' => array( 'type' => 'integer' ),
-						'role'    => array( 'type' => 'string' ),
-					),
-				),
-				'callback'    => array( $this, 'tool_update_user_role' ),
-			),
-			array(
-				'name'        => 'delete_user',
-				'module'      => 'site_admin',
-				'description' => 'Delete a WordPress user and optionally reassign their posts (high-risk; HITL-gated).',
-				'capability'  => 'delete_users',
-				'scope'       => 'mcp:admin',
-				'annotations' => array( 'readOnlyHint' => false, 'destructiveHint' => true, 'idempotentHint' => false, 'openWorldHint' => false ),
-				'inputSchema' => array(
-					'type'       => 'object',
-					'required'   => array( 'user_id' ),
-					'properties' => array(
-						'user_id'  => array( 'type' => 'integer' ),
-						'reassign' => array( 'type' => 'integer' ),
-					),
-				),
-				'callback'    => array( $this, 'tool_delete_user' ),
-			),
-			array(
 				'name'        => 'list_plugins',
 				'module'      => 'site_admin',
-				'description' => 'List installed WordPress plugins with active status and version.',
+				'description' => 'List installed WordPress plugins with active status and version (read-only).',
 				'capability'  => 'activate_plugins',
 				'scope'       => 'mcp:admin',
 				'annotations' => array( 'readOnlyHint' => true, 'destructiveHint' => false, 'idempotentHint' => true, 'openWorldHint' => false ),
 				'inputSchema' => array( 'type' => 'object', 'properties' => new \stdClass() ),
 				'callback'    => array( $this, 'tool_list_plugins' ),
-			),
-			array(
-				'name'        => 'toggle_plugin',
-				'module'      => 'site_admin',
-				'description' => 'Activate or deactivate a WordPress plugin (high-risk; HITL-gated).',
-				'capability'  => 'activate_plugins',
-				'scope'       => 'mcp:admin',
-				'annotations' => array( 'readOnlyHint' => false, 'destructiveHint' => true, 'idempotentHint' => true, 'openWorldHint' => false ),
-				'inputSchema' => array(
-					'type'       => 'object',
-					'required'   => array( 'plugin', 'action' ),
-					'properties' => array(
-						'plugin' => array( 'type' => 'string', 'description' => 'Plugin file path relative to plugins directory, e.g. seo-wordpress/seo-wordpress.php' ),
-						'action' => array( 'type' => 'string', 'enum' => array( 'activate', 'deactivate' ) ),
-					),
-				),
-				'callback'    => array( $this, 'tool_toggle_plugin' ),
 			),
 			array(
 				'name'        => 'list_themes',
@@ -269,19 +218,6 @@ class Tools_Site_Admin implements Tool_Provider {
 					),
 				),
 				'callback'    => array( $this, 'tool_list_cron_events' ),
-			),
-			array(
-				'name'        => 'flush_rewrite_rules',
-				'module'      => 'site_admin',
-				'description' => 'Flush and regenerate WordPress permalink rewrite rules (HITL-gated by default).',
-				'capability'  => 'manage_options',
-				'scope'       => 'mcp:admin',
-				'annotations' => array( 'readOnlyHint' => false, 'destructiveHint' => true, 'idempotentHint' => true, 'openWorldHint' => false ),
-				'inputSchema' => array( 'type' => 'object', 'properties' => new \stdClass() ),
-				'callback'    => static function () {
-					flush_rewrite_rules();
-					return array( 'flushed' => true );
-				},
 			),
 			array(
 				'name'        => 'read_debug_log',
@@ -480,45 +416,6 @@ class Tools_Site_Admin implements Tool_Provider {
 	}
 
 	/**
-	 * Tool: update_user_role.
-	 *
-	 * @param array $args Args.
-	 * @return array|\WP_Error
-	 */
-	public function tool_update_user_role( $args ) {
-		$user_id = absint( $args['user_id'] ?? 0 );
-		$role    = sanitize_key( $args['role'] ?? '' );
-		$user    = get_user_by( 'id', $user_id );
-		if ( ! $user ) {
-			return new \WP_Error( 'not_found', __( 'User not found.', 'praisonai-mcp' ) );
-		}
-		if ( $user_id === get_current_user_id() ) {
-			return new \WP_Error( 'self_modify_blocked', __( 'Cannot modify your own role via MCP.', 'praisonai-mcp' ) );
-		}
-		$user->set_role( $role );
-		return array( 'user_id' => $user_id, 'role' => $role );
-	}
-
-	/**
-	 * Tool: delete_user.
-	 *
-	 * @param array $args Args.
-	 * @return array|\WP_Error
-	 */
-	public function tool_delete_user( $args ) {
-		$user_id  = absint( $args['user_id'] ?? 0 );
-		$reassign = isset( $args['reassign'] ) ? absint( $args['reassign'] ) : null;
-		if ( ! $user_id || $user_id === get_current_user_id() ) {
-			return new \WP_Error( 'invalid_user', __( 'Cannot delete yourself or invalid user ID.', 'praisonai-mcp' ) );
-		}
-		if ( ! function_exists( 'wp_delete_user' ) ) {
-			require_once ABSPATH . 'wp-admin/includes/user.php';
-		}
-		$ok = wp_delete_user( $user_id, $reassign );
-		return $ok ? array( 'deleted' => true, 'user_id' => $user_id ) : new \WP_Error( 'delete_failed', __( 'Could not delete user.', 'praisonai-mcp' ) );
-	}
-
-	/**
 	 * Tool: list_plugins.
 	 *
 	 * @return array
@@ -539,33 +436,6 @@ class Tools_Site_Admin implements Tool_Provider {
 			);
 		}
 		return array( 'count' => count( $out ), 'plugins' => $out );
-	}
-
-	/**
-	 * Tool: toggle_plugin.
-	 *
-	 * @param array $args Args.
-	 * @return array|\WP_Error
-	 */
-	public function tool_toggle_plugin( $args ) {
-		$plugin = sanitize_text_field( (string) ( $args['plugin'] ?? '' ) );
-		$action = sanitize_key( $args['action'] ?? '' );
-
-		if ( PRAISONAI_MCP_BASENAME === $plugin ) {
-			return new \WP_Error( 'self_deactivate_blocked', __( 'Cannot deactivate PraisonAI MCP Server from within itself.', 'praisonai-mcp' ) );
-		}
-		if ( ! function_exists( 'activate_plugin' ) ) {
-			require_once ABSPATH . 'wp-admin/includes/plugin.php';
-		}
-		if ( 'activate' === $action ) {
-			$res = activate_plugin( $plugin );
-			return is_wp_error( $res ) ? $res : array( 'plugin' => $plugin, 'active' => true );
-		}
-		if ( 'deactivate' === $action ) {
-			deactivate_plugins( $plugin );
-			return array( 'plugin' => $plugin, 'active' => false );
-		}
-		return new \WP_Error( 'invalid_action', __( 'Action must be activate or deactivate.', 'praisonai-mcp' ) );
 	}
 
 	/**

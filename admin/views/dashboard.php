@@ -536,7 +536,6 @@ $scope_presets = array(
 							<label class="pmcp-check"><input type="checkbox" name="oauth_enabled" value="1" <?php checked( ! empty( $settings['oauth_enabled'] ) ); ?> /> <?php esc_html_e( 'Self-Hosted OAuth 2.1 + PKCE (S256) Server', 'praisonai-mcp' ); ?></label>
 							<label class="pmcp-check"><input type="checkbox" name="oauth_allow_dcr" value="1" <?php checked( ! empty( $settings['oauth_allow_dcr'] ) ); ?> /> <?php esc_html_e( 'Allow Dynamic Client Registration (RFC 7591)', 'praisonai-mcp' ); ?></label>
 							<label class="pmcp-check"><input type="checkbox" name="oauth_allow_cimd" value="1" <?php checked( ! empty( $settings['oauth_allow_cimd'] ) ); ?> /> <?php esc_html_e( 'Allow Client ID Metadata Documents (CIMD) — off by default; fetches external JSON only after an administrator is signed in', 'praisonai-mcp' ); ?></label>
-							<label class="pmcp-check"><input type="checkbox" name="remote_admin_tools_enabled" value="1" <?php checked( ! empty( $settings['remote_admin_tools_enabled'] ) ); ?> /> <?php esc_html_e( 'Allow remote site administration tools (plugin toggle, user roles, governed REST writes, etc.) — off by default', 'praisonai-mcp' ); ?></label>
 							<label class="pmcp-check"><input type="checkbox" name="allow_pat" value="1" <?php checked( ! empty( $settings['allow_pat'] ) ); ?> /> <?php esc_html_e( 'Allow Scoped Personal Access Tokens (PAT)', 'praisonai-mcp' ); ?></label>
 							<label class="pmcp-check"><input type="checkbox" name="allow_app_passwords" value="1" <?php checked( ! empty( $settings['allow_app_passwords'] ) ); ?> /> <?php esc_html_e( 'Allow WordPress Application Passwords fallback', 'praisonai-mcp' ); ?></label>
 							<label class="pmcp-check"><input type="checkbox" name="abilities_bridge_enabled" value="1" <?php checked( ! empty( $settings['abilities_bridge_enabled'] ) ); ?> /> <?php esc_html_e( 'Import WordPress 6.9+ Abilities into MCP tools', 'praisonai-mcp' ); ?></label>
@@ -587,14 +586,8 @@ $scope_presets = array(
 							<label class="pmcp-field"><span><?php esc_html_e( 'IP Allowlist (CIDR/IP)', 'praisonai-mcp' ); ?></span><textarea name="ip_allowlist" rows="2"><?php echo esc_textarea( $settings['ip_allowlist'] ); ?></textarea></label>
 							<label class="pmcp-field"><span><?php esc_html_e( 'IP Denylist (CIDR/IP)', 'praisonai-mcp' ); ?></span><textarea name="ip_denylist" rows="2"><?php echo esc_textarea( $settings['ip_denylist'] ); ?></textarea></label>
 							<label class="pmcp-field"><span><?php esc_html_e( 'Strict CORS Origins (never wildcard)', 'praisonai-mcp' ); ?></span><textarea name="cors_allowed_origins" rows="2" placeholder="https://claude.ai&#10;https://chatgpt.com&#10;https://grok.com"><?php echo esc_textarea( $settings['cors_allowed_origins'] ); ?></textarea></label>
-							<label class="pmcp-check"><input type="checkbox" name="governed_rest_enabled" value="1" <?php checked( ! empty( $settings['governed_rest_enabled'] ) ); ?> /> <?php esc_html_e( 'Enable Governed REST API Proxy', 'praisonai-mcp' ); ?></label>
+							<label class="pmcp-check"><input type="checkbox" name="governed_rest_enabled" value="1" <?php checked( ! empty( $settings['governed_rest_enabled'] ) ); ?> /> <?php esc_html_e( 'Enable Governed REST API Proxy (read-only GET; administrative endpoints blocked)', 'praisonai-mcp' ); ?></label>
 							<label class="pmcp-field"><span><?php esc_html_e( 'Allowed REST Namespaces', 'praisonai-mcp' ); ?></span><input type="text" name="governed_rest_namespaces" value="<?php echo esc_attr( $settings['governed_rest_namespaces'] ); ?>" /></label>
-							<fieldset class="pmcp-fieldset">
-								<legend><?php esc_html_e( 'Allowed Governed REST Methods', 'praisonai-mcp' ); ?></legend>
-								<?php foreach ( array( 'GET', 'POST', 'PUT', 'PATCH', 'DELETE' ) as $m ) : ?>
-									<label class="pmcp-inline-check"><input type="checkbox" name="governed_rest_methods[]" value="<?php echo esc_attr( $m ); ?>" <?php checked( in_array( $m, (array) $settings['governed_rest_methods'], true ) ); ?> /> <?php echo esc_html( $m ); ?></label>
-								<?php endforeach; ?>
-							</fieldset>
 							<label class="pmcp-check"><input type="checkbox" name="delete_data_on_uninstall" value="1" <?php checked( ! empty( $settings['delete_data_on_uninstall'] ) ); ?> /> <?php esc_html_e( 'Delete all plugin tables & settings on uninstall', 'praisonai-mcp' ); ?></label>
 						</section>
 					</div>

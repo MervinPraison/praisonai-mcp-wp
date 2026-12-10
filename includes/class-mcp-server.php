@@ -34,6 +34,13 @@ class MCP_Server {
 	private $tools_cache = null;
 
 	/**
+	 * Authenticated context resolved in permission_callback for the current REST request.
+	 *
+	 * @var array|null
+	 */
+	private $current_http_auth = null;
+
+	/**
 	 * Register a modular tool provider.
 	 *
 	 * @param Tool_Provider $provider Provider instance.
@@ -63,8 +70,7 @@ class MCP_Server {
 				array(
 					'methods'             => array( 'POST', 'GET', 'DELETE' ),
 					'callback'            => array( $this, 'handle_http_request' ),
-					// Public route surface: OAuth Bearer/PAT auth, rate limits, and RBAC are enforced inside handle_http_request (RFC 9728 WWW-Authenticate on 401).
-					'permission_callback' => '__return_true',
+					'permission_callback' => array( $this, 'check_mcp_permissions' ),
 				),
 			)
 		);
@@ -170,16 +176,22 @@ class MCP_Server {
 	}
 
 	/**
-	 * Handle incoming Streamable HTTP / SSE requests on /wp-json/praisonai-mcp/v1/mcp.
+	 * REST permission_callback for /wp-json/praisonai-mcp/v1/mcp.
+	 * Enforces enabled state, IP allow/denylist, brute-force lockout, and OAuth 2.1 / PAT / App Password authentication
+	 * before the route callback runs, while preserving RFC 9728 WWW-Authenticate on 401 responses.
 	 *
 	 * @param \WP_REST_Request $request Incoming REST request.
-	 * @return \WP_REST_Response
+	 * @return true|\WP_Error
 	 */
-	public function handle_http_request( $request ) {
+	public function check_mcp_permissions( $request ) {
+		$this->current_http_auth = null;
+
 		$settings = Security::get_settings();
 		if ( empty( $settings['enabled'] ) ) {
-			return Security::apply_security_headers(
-				new \WP_REST_Response( $this->jsonrpc_error( null, -32000, 'PraisonAI MCP Server is disabled.' ), 503 )
+			return new \WP_Error(
+				'praisonai_mcp_disabled',
+				__( 'PraisonAI MCP Server is disabled.', 'praisonai-mcp' ),
+				array( 'status' => 503 )
 			);
 		}
 
@@ -193,37 +205,86 @@ class MCP_Server {
 					'error_message' => $ip_check->get_error_message(),
 				)
 			);
-			return Security::apply_security_headers(
-				new \WP_REST_Response( $this->jsonrpc_error( null, -32001, $ip_check->get_error_message() ), 403 )
+			return new \WP_Error(
+				'praisonai_mcp_ip_blocked',
+				$ip_check->get_error_message(),
+				array( 'status' => 403 )
 			);
 		}
 
 		// 1b. Brute-force lockout check.
 		$bf_check = Security::check_brute_force_lockout();
 		if ( is_wp_error( $bf_check ) ) {
-			return Security::apply_security_headers(
-				new \WP_REST_Response( $this->jsonrpc_error( null, -32029, $bf_check->get_error_message() ), 429 ),
-				$bf_check->get_error_data()
+			return new \WP_Error(
+				'praisonai_mcp_rate_limited',
+				$bf_check->get_error_message(),
+				array( 'status' => 429 )
 			);
 		}
 
 		// 2. Authenticate request (OAuth 2.1 Bearer, PAT, App Password, or WP Admin nonce).
 		$auth = OAuth_Server::authenticate_request( $request );
 		if ( is_wp_error( $auth ) ) {
-			$status   = (int) ( $auth->get_error_data()['status'] ?? 401 );
-			$response = new \WP_REST_Response(
-				$this->jsonrpc_error( null, -32001, $auth->get_error_message() ),
-				$status
-			);
+			$status = (int) ( $auth->get_error_data()['status'] ?? 401 );
 			if ( 401 === $status ) {
-				// RFC 9728 Protected Resource Metadata discovery header.
+				// RFC 9728 Protected Resource Metadata discovery header on 401 responses.
 				$meta_url = home_url( '/.well-known/oauth-protected-resource' );
-				$response->header(
-					'WWW-Authenticate',
-					sprintf( 'Bearer realm="PraisonAI MCP", resource_metadata="%s"', esc_url_raw( $meta_url ) )
-				);
+				$header_cb = static function ( $result ) use ( &$header_cb, $meta_url ) {
+					remove_filter( 'rest_post_dispatch', $header_cb, 10 );
+					if ( $result instanceof \WP_REST_Response && 401 === (int) $result->get_status() ) {
+						$result->header(
+							'WWW-Authenticate',
+							sprintf( 'Bearer realm="PraisonAI MCP", resource_metadata="%s"', esc_url_raw( $meta_url ) )
+						);
+						$result = Security::apply_security_headers( $result );
+					}
+					return $result;
+				};
+				add_filter( 'rest_post_dispatch', $header_cb, 10, 1 );
 			}
-			return Security::apply_security_headers( $response );
+			return new \WP_Error(
+				$auth->get_error_code() ?: 'praisonai_mcp_unauthorized',
+				$auth->get_error_message(),
+				array( 'status' => $status )
+			);
+		}
+
+		$this->current_http_auth = $auth;
+		return true;
+	}
+
+	/**
+	 * Handle incoming Streamable HTTP / SSE requests on /wp-json/praisonai-mcp/v1/mcp.
+	 *
+	 * @param \WP_REST_Request $request Incoming REST request.
+	 * @return \WP_REST_Response
+	 */
+	public function handle_http_request( $request ) {
+		$settings = Security::get_settings();
+		$auth     = $this->current_http_auth;
+		$this->current_http_auth = null;
+
+		// Defense-in-depth if handle_http_request is invoked directly outside WP REST dispatch.
+		if ( ! is_array( $auth ) ) {
+			$perm = $this->check_mcp_permissions( $request );
+			if ( is_wp_error( $perm ) ) {
+				$status   = (int) ( $perm->get_error_data()['status'] ?? 401 );
+				$code     = 429 === $status ? -32029 : ( 503 === $status ? -32000 : -32001 );
+				$response = new \WP_REST_Response(
+					$this->jsonrpc_error( null, $code, $perm->get_error_message() ),
+					$status
+				);
+				if ( 401 === $status ) {
+					$meta_url = home_url( '/.well-known/oauth-protected-resource' );
+					$response->header(
+						'WWW-Authenticate',
+						sprintf( 'Bearer realm="PraisonAI MCP", resource_metadata="%s"', esc_url_raw( $meta_url ) )
+					);
+				}
+				return Security::apply_security_headers( $response );
+			}
+			$auth                    = $this->current_http_auth;
+			$this->current_http_auth = null;
 		}
 
 		// 3. Rate limiting per authenticated client + IP.
@@ -799,6 +860,9 @@ class MCP_Server {
 				if ( ! current_user_can( 'read_post', $p->ID ) ) {
 					continue;
 				}
+				if ( ! empty( $p->post_password ) && ! current_user_can( 'edit_post', $p->ID ) ) {
+					continue;
+				}
 				$data[] = array(
 					'id'     => (int) $p->ID,
 					'title'  => $p->post_title,
@@ -833,12 +897,16 @@ class MCP_Server {
 				),
 			);
 		} elseif ( preg_match( '#^wordpress://post/(\d+)$#', $uri, $m ) ) {
+			$user_id = absint( $auth['user_id'] ?? 0 );
+			if ( $user_id ) {
+				wp_set_current_user( $user_id );
+			}
 			$post = get_post( (int) $m[1] );
 			if ( ! $post ) {
 				return new \WP_Error( 'not_found', __( 'Post not found.', 'praisonai-mcp' ) );
 			}
-			if ( 'publish' !== $post->post_status && ! current_user_can( 'edit_post', $post->ID ) ) {
-				return new \WP_Error( 'forbidden', __( 'Cannot read non-public post.', 'praisonai-mcp' ) );
+			if ( ( 'publish' !== $post->post_status || ! empty( $post->post_password ) ) && ! current_user_can( 'edit_post', $post->ID ) ) {
+				return new \WP_Error( 'forbidden', __( 'Cannot read non-public or password-protected post.', 'praisonai-mcp' ) );
 			}
 			$data = array(
 				'id'      => (int) $post->ID,

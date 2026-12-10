@@ -216,10 +216,10 @@ class Security {
 			),
 			array(
 				'id'     => 'safe_defaults',
-				'label'  => __( 'Safe Defaults (CIMD & Remote Admin Off)', 'praisonai-mcp' ),
-				'passed' => empty( $settings['oauth_allow_cimd'] ) && empty( $settings['remote_admin_tools_enabled'] ),
+				'label'  => __( 'Safe Defaults (CIMD & Abilities Export Off)', 'praisonai-mcp' ),
+				'passed' => empty( $settings['oauth_allow_cimd'] ) && empty( $settings['abilities_bridge_export_enabled'] ),
 				'weight' => 5,
-				'tip'    => __( 'Keeps optional CIMD fetches and remote site administration tools disabled unless you opt in.', 'praisonai-mcp' ),
+				'tip'    => __( 'Keeps optional CIMD fetches and Abilities export disabled unless explicitly enabled.', 'praisonai-mcp' ),
 			),
 		);
 

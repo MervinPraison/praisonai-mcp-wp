@@ -2,9 +2,9 @@
 Contributors: mervinpraison
 Tags: mcp, model context protocol, ai, oauth, woocommerce
 Requires at least: 6.4
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.0.2
+Stable tag: 1.0.3
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -36,11 +36,11 @@ Connect AI assistants and coding agents — including **Claude.ai**, **Claude De
 = Enterprise Security & Governance (100% Free) =
 
 * **Self-Hosted OAuth 2.1 Server**: Mandatory PKCE (`S256`), RFC 9728 Protected Resource Metadata (`/.well-known/oauth-protected-resource`), RFC 8414 Authorization Server Metadata, RFC 7591 Dynamic Client Registration (DCR), optional Client ID Metadata Documents (CIMD, off by default), RFC 8707 Resource Indicators, RFC 7009 Token Revocation, and OAuth 2.1 Refresh Token Replay Detection.
-* **Remote site administration tools are off by default**: Plugin toggles, user-role edits, and similar actions require an explicit administrator opt-in under **PraisonAI MCP → Security**, plus HITL approval where enabled.
+* **No Remote Site Administration**: Plugin activation/deactivation, theme switching, user role/account mutations, and mutating REST proxy writes are excluded by design — remote MCP access stays focused on content, blocks, WooCommerce, SEO, forms, cache flushing, read-only diagnostics, and a small allowlist of non-sensitive display/editorial options.
 * **Scoped Personal Access Tokens (PATs) & AI Agent Registry**: Tokens are SHA-256 hashed at rest, always expire, and revoke automatically on user logout, password reset, deletion, or role change.
 * **Granular Role-Based Access Control (RBAC)**: Toggle individual MCP tools globally or per WordPress role, backed by WordPress core capabilities, **Read-Only Safe Mode**, **Drafts-Only Safe Mode**, and anti-tool-poisoning SHA-256 schema fingerprints.
 * **DLP / PII Masking Engine**: Automatically masks emails, phone numbers, Luhn-verified credit cards, SSNs, Bearer tokens, and API secrets before outbound payloads reach AI models.
-* **Human-in-the-Loop (HITL) Approval Queue**: Pause high-risk actions (deletions, user role edits, plugin toggles, WooCommerce refunds, option updates, governed REST calls) for explicit administrator approval with optional admin email alerts.
+* **Human-in-the-Loop (HITL) Approval Queue**: Pause high-risk actions (post deletions, WooCommerce refunds, non-sensitive option updates) for explicit administrator approval with optional admin email alerts.
 * **Prompt Injection & Payload Guard**: Blocks prompt/PHP injection payloads on input and wraps untrusted visitor content (comments, form entries) in `[UNTRUSTED_DATA]` boundary markers.
 * **72-Hour Undo / Rollback Snapshots**: Automatically captures pre-change snapshots before mutations so you can undo any AI edit in one click or via `snapshot_restore`.
 * **Tamper-Evident Cryptographic Audit Chain**: Every audit record is linked via an HMAC-SHA256 hash chain verifiable in WP Admin or via `wp praisonai-mcp verify-audit`, with CSV export.
@@ -55,7 +55,7 @@ Connect AI assistants and coding agents — including **Claude.ai**, **Claude De
 * **Unified Multi-Plugin SEO Suite**: First-class native integration for **Praison AI SEO (`aiseo`)**, **Praison SEO WordPress (`seo-wordpress`)**, **Yoast SEO**, **Rank Math**, **AIOSEO**, and **SEOPress** — plus automated on-page and bulk SEO audits.
 * **WooCommerce**: Products, bulk price adjustments, orders, status updates, HITL-gated refunds, coupons, and store analytics.
 * **Page Builders, ACF & Forms**: Elementor surgical widget editing, Advanced Custom Fields (ACF), Contact Form 7, WPForms, Gravity Forms, and Fluent Forms.
-* **Governed REST API Proxy & Safe Developer Tools**: Policy-controlled REST discovery/invocation, post revisions, WP-Cron inspection, read-only DB table overview, and DLP-masked `debug.log` tailing.
+* **Read-Only Governed REST API Proxy & Safe Developer Tools**: Policy-controlled read-only `GET` REST discovery/invocation (administrative endpoints blocked), post revisions, WP-Cron inspection, read-only DB table overview, and DLP-masked `debug.log` tailing.
 
 == External services ==
 
@@ -69,7 +69,6 @@ PraisonAI MCP Server is 100% self-hosted and does **not** send site usage or tel
 1. Upload the `praisonai-mcp` folder to `/wp-content/plugins/` or install via **Plugins → Add New → Upload Plugin**.
 2. Activate the plugin through the **Plugins** menu in WordPress.
 3. Open **PraisonAI MCP** in your WordPress Admin sidebar and follow the 3-step **Connect AI** wizard (pick a client → choose a permission preset → run the live self-test).
-4. Leave **remote site administration tools** disabled unless you deliberately want AI clients to request plugin or user-management actions (always subject to OAuth scopes, capabilities, and HITL).
 
 == Frequently Asked Questions ==
 
@@ -95,6 +94,12 @@ Yes. `praisonai-mcp` automatically detects and integrates natively with `aiseo` 
 
 == Changelog ==
 
+= 1.0.3 =
+* Moved `/mcp` REST authentication, IP filtering, and brute-force lockout checks into a dedicated `permission_callback` while preserving RFC 9728 `WWW-Authenticate` discovery headers on 401 responses.
+* Blocked non-editors from reading published password-protected posts via `resources/read`, `get_post`, and `list_posts`.
+* Removed all remote site administration tools (`toggle_plugin`, `update_user_role`, `delete_user`, `flush_rewrite_rules`) and restricted the Governed REST API proxy to read-only `GET` requests with core administrative endpoints permanently blocked.
+* Tested and verified with WordPress 7.2.
+
 = 1.0.2 =
 * OAuth authorize flow defers CIMD client resolution until after WordPress login (no external fetch on unauthenticated authorize requests).
 * Security posture dashboard includes safe-defaults check for CIMD and remote admin opt-in settings.
@@ -113,6 +118,9 @@ Yes. `praisonai-mcp` automatically detects and integrates natively with `aiseo` 
 * Added Core Content, Revisions, Block-by-Block Editor, Expiring Preview Links, Cache Flushing, Praison AI SEO & Praison SEO / Yoast / Rank Math / SEOPress, WooCommerce, Elementor, ACF, Forms, Governed REST Proxy, Safe Dev Diagnostics, and WordPress 6.9+ Abilities API Bridge.
 
 == Upgrade Notice ==
+
+= 1.0.3 =
+Security hardening: proper REST permission_callback, password-protected post checks, removal of remote site administration tools, and WordPress 7.2 compatibility.
 
 = 1.0.2 =
 OAuth authorize requests no longer resolve CIMD metadata before login.

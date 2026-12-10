@@ -136,9 +136,48 @@ $sub_auth    = array( 'user_id' => 3, 'client_id' => 'sub-agent', 'scopes' => ar
 $all_tools   = $server->get_all_tools();
 
 pmcp_assert( true === RBAC::can_execute_tool( $all_tools['update_post_block'], $editor_auth ), 'Editor allowed to use update_post_block' );
-pmcp_assert( is_wp_error( RBAC::can_execute_tool( $all_tools['toggle_plugin'], $editor_auth ) ), 'Editor blocked from toggle_plugin (least privilege)' );
-pmcp_assert( is_wp_error( RBAC::can_execute_tool( $all_tools['toggle_plugin'], $admin_auth ) ), 'toggle_plugin blocked while remote admin tools are disabled (default)' );
+pmcp_assert( ! isset( $all_tools['toggle_plugin'] ) && ! isset( $all_tools['update_user_role'] ) && ! isset( $all_tools['delete_user'] ) && ! isset( $all_tools['flush_rewrite_rules'] ), 'Remote site administration tools are completely removed' );
+pmcp_assert( is_wp_error( RBAC::can_execute_tool( $all_tools['update_site_option'], $editor_auth ) ), 'Editor blocked from update_site_option (least privilege)' );
 pmcp_assert( is_wp_error( RBAC::can_execute_tool( $all_tools['create_post'], $sub_auth ) ), 'Subscriber blocked from create_post (fail-closed)' );
+
+// 3b. REST permission_callback, Password-Protected Posts & Read-Only Governed REST.
+$unauth_req = new \WP_REST_Request( 'POST', '/praisonai-mcp/v1/mcp' );
+$unauth_perm = $server->check_mcp_permissions( $unauth_req );
+pmcp_assert( is_wp_error( $unauth_perm ) && 401 === (int) ( $unauth_perm->get_error_data()['status'] ?? 0 ), 'REST permission_callback rejects unauthenticated requests with 401' );
+
+$valid_pat = OAuth_Server::create_personal_access_token( 1, 'Perm Callback Test', 'mcp:read', 7 );
+$auth_req  = new \WP_REST_Request( 'POST', '/praisonai-mcp/v1/mcp' );
+$auth_req->set_header( 'authorization', 'Bearer ' . $valid_pat['token'] );
+pmcp_assert( true === $server->check_mcp_permissions( $auth_req ), 'REST permission_callback allows authenticated Bearer PAT' );
+OAuth_Server::revoke_token_by_id( $valid_pat['id'] );
+
+// Password-protected published post must not leak to non-editors via resources/read or get_post.
+$pw_post_id = wp_insert_post(
+	array(
+		'post_title'    => 'Secret Password Post',
+		'post_content'  => 'Top secret protected body',
+		'post_status'   => 'publish',
+		'post_password' => 'secret123',
+		'post_author'   => 1,
+	)
+);
+$pw_res_sub = $server->read_resource( 'wordpress://post/' . $pw_post_id, $sub_auth );
+pmcp_assert( is_wp_error( $pw_res_sub ) && 'forbidden' === $pw_res_sub->get_error_code(), 'resources/read blocks password-protected post for subscriber' );
+$pw_res_ed = $server->read_resource( 'wordpress://post/' . $pw_post_id, $editor_auth );
+pmcp_assert( ! is_wp_error( $pw_res_ed ) && false !== strpos( $pw_res_ed['contents'][0]['text'] ?? '', 'Top secret protected body' ), 'resources/read allows editor to read password-protected post' );
+
+wp_set_current_user( 3 );
+$pw_tool_sub = $all_tools['get_post']['callback']( array( 'post_id' => $pw_post_id ) );
+pmcp_assert( is_wp_error( $pw_tool_sub ) && 'forbidden' === $pw_tool_sub->get_error_code(), 'get_post blocks password-protected post for subscriber' );
+wp_set_current_user( 1 );
+
+// Governed REST proxy must reject writes and core administrative routes.
+$rest_write = $all_tools['rest_call_endpoint']['callback']( array( 'route' => '/wp/v2/posts', 'method' => 'POST' ) );
+pmcp_assert( is_wp_error( $rest_write ) && 'method_not_allowed' === $rest_write->get_error_code(), 'Governed REST proxy rejects POST writes (read-only GET enforced)' );
+$rest_admin = $all_tools['rest_call_endpoint']['callback']( array( 'route' => '/wp/v2/plugins', 'method' => 'GET' ) );
+pmcp_assert( is_wp_error( $rest_admin ) && 'forbidden_route' === $rest_admin->get_error_code(), 'Governed REST proxy blocks /wp/v2/plugins' );
+$rest_users = $all_tools['rest_call_endpoint']['callback']( array( 'route' => '/wp/v2/users', 'method' => 'GET' ) );
+pmcp_assert( is_wp_error( $rest_users ) && 'forbidden_route' === $rest_users->get_error_code(), 'Governed REST proxy blocks /wp/v2/users' );
 
 // Toggle Read-Only Safe Mode.
 $settings                   = Security::get_settings();

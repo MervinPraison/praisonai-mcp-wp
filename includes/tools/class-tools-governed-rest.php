@@ -19,6 +19,21 @@ if ( ! defined( 'ABSPATH' ) ) {
 class Tools_Governed_REST implements Tool_Provider {
 
 	/**
+	 * Administrative WordPress REST route prefixes permanently blocked from MCP REST proxy access.
+	 *
+	 * @var string[]
+	 */
+	private static $blocked_route_prefixes = array(
+		'/wp/v2/plugins',
+		'/wp/v2/themes',
+		'/wp/v2/users',
+		'/wp/v2/settings',
+		'/wp/v2/application-passwords',
+		'/wp/v2/block-directory',
+		'/wp-site-health/',
+	);
+
+	/**
 	 * Enabled when governed_rest_enabled setting is true.
 	 *
 	 * @return bool
@@ -53,16 +68,16 @@ class Tools_Governed_REST implements Tool_Provider {
 			array(
 				'name'        => 'rest_call_endpoint',
 				'module'      => 'governed_rest',
-				'description' => 'Invoke an internal WordPress REST API route governed by allowed namespaces, allowed HTTP methods, RBAC, and HITL policy.',
-				'capability'  => 'manage_options',
+				'description' => 'Perform a read-only GET request against an internal WordPress REST API route permitted by the site namespace allowlist (administrative endpoints are blocked).',
+				'capability'  => 'edit_posts',
 				'scope'       => 'mcp:rest',
-				'annotations' => array( 'readOnlyHint' => false, 'destructiveHint' => true, 'idempotentHint' => false, 'openWorldHint' => false ),
+				'annotations' => array( 'readOnlyHint' => true, 'destructiveHint' => false, 'idempotentHint' => true, 'openWorldHint' => false ),
 				'inputSchema' => array(
 					'type'       => 'object',
 					'required'   => array( 'route' ),
 					'properties' => array(
 						'route'  => array( 'type' => 'string', 'description' => 'REST route starting with /, e.g. /wp/v2/types' ),
-						'method' => array( 'type' => 'string', 'default' => 'GET', 'enum' => array( 'GET', 'POST', 'PUT', 'PATCH', 'DELETE' ) ),
+						'method' => array( 'type' => 'string', 'default' => 'GET', 'enum' => array( 'GET' ) ),
 						'params' => array( 'type' => 'object' ),
 					),
 				),
@@ -89,8 +104,8 @@ class Tools_Governed_REST implements Tool_Provider {
 		$out        = array();
 
 		foreach ( $routes as $route => $handlers ) {
-			if ( 0 === strpos( $route, '/' . PRAISONAI_MCP_REST_NAMESPACE ) ) {
-				continue; // Never allow recursive calls into our own MCP/OAuth endpoints.
+			if ( 0 === strpos( $route, '/' . PRAISONAI_MCP_REST_NAMESPACE ) || self::is_blocked_route( $route ) ) {
+				continue; // Never expose own MCP/OAuth endpoints or administrative REST routes.
 			}
 			if ( ! self::route_in_allowed_namespaces( $route, $allowed_ns ) ) {
 				continue;
@@ -115,7 +130,7 @@ class Tools_Governed_REST implements Tool_Provider {
 
 		return array(
 			'allowed_namespaces' => $allowed_ns,
-			'allowed_methods'    => (array) ( $settings['governed_rest_methods'] ?? array( 'GET' ) ),
+			'allowed_methods'    => array( 'GET' ),
 			'routes'             => $out,
 		);
 	}
@@ -127,26 +142,18 @@ class Tools_Governed_REST implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_call_endpoint( $args ) {
-		$settings        = Security::get_settings();
-		$allowed_ns      = Security::parse_list( $settings['governed_rest_namespaces'] ?? '' );
-		$allowed_methods = array_map( 'strtoupper', (array) ( $settings['governed_rest_methods'] ?? array( 'GET' ) ) );
+		$settings   = Security::get_settings();
+		$allowed_ns = Security::parse_list( $settings['governed_rest_namespaces'] ?? '' );
 
 		$route  = '/' . ltrim( sanitize_text_field( (string) ( $args['route'] ?? '' ) ), '/' );
 		$method = strtoupper( sanitize_text_field( (string) ( $args['method'] ?? 'GET' ) ) );
 		$params = isset( $args['params'] ) && is_array( $args['params'] ) ? $args['params'] : array();
 
-		if ( 0 === strpos( $route, '/' . PRAISONAI_MCP_REST_NAMESPACE ) ) {
-			return new \WP_Error( 'forbidden_route', __( 'Recursive access to praisonai-mcp endpoints is blocked.', 'praisonai-mcp' ) );
+		if ( 'GET' !== $method ) {
+			return new \WP_Error( 'method_not_allowed', __( 'Governed REST API proxy is restricted to read-only GET requests.', 'praisonai-mcp' ) );
 		}
-		if ( ! in_array( $method, $allowed_methods, true ) ) {
-			return new \WP_Error(
-				'method_not_allowed',
-				sprintf(
-					/* translators: %s: HTTP method */
-					__( 'HTTP method %s is not enabled in Governed REST API policy.', 'praisonai-mcp' ),
-					$method
-				)
-			);
+		if ( 0 === strpos( $route, '/' . PRAISONAI_MCP_REST_NAMESPACE ) || self::is_blocked_route( $route ) ) {
+			return new \WP_Error( 'forbidden_route', __( 'Access to this administrative or internal REST endpoint is blocked.', 'praisonai-mcp' ) );
 		}
 		if ( ! self::route_in_allowed_namespaces( $route, $allowed_ns ) ) {
 			return new \WP_Error( 'namespace_not_allowed', __( 'Target REST route is outside the configured namespace allowlist.', 'praisonai-mcp' ) );
@@ -164,6 +171,22 @@ class Tools_Governed_REST implements Tool_Provider {
 			'status' => (int) $response->get_status(),
 			'data'   => $response->get_data(),
 		);
+	}
+
+	/**
+	 * Check whether a REST route targets a blocked administrative WordPress core endpoint.
+	 *
+	 * @param string $route Route path.
+	 * @return bool
+	 */
+	private static function is_blocked_route( $route ) {
+		$lower = strtolower( $route );
+		foreach ( self::$blocked_route_prefixes as $prefix ) {
+			if ( $lower === rtrim( $prefix, '/' ) || 0 === strpos( $lower, rtrim( $prefix, '/' ) . '/' ) ) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**

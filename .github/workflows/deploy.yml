@@ -48,11 +48,15 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Plugin version: $VERSION"
 
-      - name: Sync version to readme.txt
+      - name: Verify readme.txt Stable tag matches plugin version (no CI mutation)
         run: |
           VERSION="${{ steps.plugin_version.outputs.version }}"
-          sed -i "s/^Stable tag:.*/Stable tag: $VERSION/" readme.txt
-          echo "Synced readme.txt Stable tag to: $VERSION"
+          STABLE="$(grep -m1 -E '^Stable tag:' readme.txt | sed -E 's/^Stable tag:[[:space:]]*//' | tr -d '\r')"
+          if [ "$STABLE" != "$VERSION" ]; then
+            echo "Error: readme.txt Stable tag ($STABLE) != praisonai-mcp.php Version ($VERSION)"
+            exit 1
+          fi
+          echo "Verified readme.txt Stable tag matches plugin version: $VERSION"
 
       - name: Verify tag matches plugin version
         if: startsWith(github.ref, 'refs/tags/')

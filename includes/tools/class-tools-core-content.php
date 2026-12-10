@@ -330,7 +330,7 @@ class Tools_Core_Content implements Tool_Provider {
 		$posts = get_posts( $query_args );
 		$items = array();
 		foreach ( $posts as $post ) {
-			if ( 'publish' !== $post->post_status && ! current_user_can( 'edit_post', $post->ID ) ) {
+			if ( ( 'publish' !== $post->post_status || ! empty( $post->post_password ) ) && ! current_user_can( 'edit_post', $post->ID ) ) {
 				continue;
 			}
 			$items[] = array(
@@ -364,7 +364,7 @@ class Tools_Core_Content implements Tool_Provider {
 		if ( ! $post ) {
 			return new \WP_Error( 'not_found', __( 'Post not found.', 'praisonai-mcp' ) );
 		}
-		if ( 'publish' !== $post->post_status && ! current_user_can( 'edit_post', $post->ID ) ) {
+		if ( ( 'publish' !== $post->post_status || ! empty( $post->post_password ) ) && ! current_user_can( 'edit_post', $post->ID ) ) {
 			return new \WP_Error( 'forbidden', __( 'You do not have permission to view this post.', 'praisonai-mcp' ) );
 		}
 

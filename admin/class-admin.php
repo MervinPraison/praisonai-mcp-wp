@@ -313,7 +313,6 @@ class Admin {
 			'governed_rest_enabled',
 			'abilities_bridge_enabled',
 			'abilities_bridge_export_enabled',
-			'remote_admin_tools_enabled',
 			'auto_flush_cache',
 			'delete_data_on_uninstall',
 		);
@@ -341,11 +340,8 @@ class Admin {
 		$new['brand_guidelines']         = sanitize_textarea_field( wp_unslash( $_POST['brand_guidelines'] ?? '' ) );
 		$new['governed_rest_namespaces'] = sanitize_text_field( wp_unslash( $_POST['governed_rest_namespaces'] ?? 'wp/v2' ) );
 
-		$allowed_methods              = array( 'GET', 'POST', 'PUT', 'PATCH', 'DELETE' );
-		$posted_methods               = isset( $_POST['governed_rest_methods'] ) && is_array( $_POST['governed_rest_methods'] )
-			? array_map( 'strtoupper', array_map( 'sanitize_text_field', wp_unslash( $_POST['governed_rest_methods'] ) ) )
-			: array( 'GET' );
-		$new['governed_rest_methods'] = array_values( array_intersect( $allowed_methods, $posted_methods ) ) ?: array( 'GET' );
+		// Governed REST proxy is strictly read-only GET.
+		$new['governed_rest_methods'] = array( 'GET' );
 
 		update_option( 'praisonai_mcp_settings', $new, false );
 

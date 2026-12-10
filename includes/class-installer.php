@@ -244,7 +244,6 @@ class Installer {
 			'oauth_enabled'               => true,
 			'oauth_allow_dcr'             => true,
 			'oauth_allow_cimd'            => false,
-			'remote_admin_tools_enabled'  => false,
 			'abilities_bridge_export_enabled' => false,
 			'allow_pat'                   => true,
 			'allow_app_passwords'         => true,
@@ -293,13 +292,8 @@ class Installer {
 			'disabled_tools' => array(),
 			'hitl_tools'     => array(
 				'delete_post',
-				'delete_user',
-				'update_user_role',
-				'toggle_plugin',
 				'update_site_option',
 				'woo_refund_order',
-				'rest_call_endpoint',
-				'flush_rewrite_rules',
 			),
 			'role_policies'  => array(
 				'administrator' => array(
