@@ -60,9 +60,9 @@ $scope_presets = array(
 	),
 	array(
 		'id'     => 'admin',
-		'name'   => __( 'Full Governed Admin', 'praisonai-mcp' ),
+		'name'   => __( 'Governed Editorial & Ops', 'praisonai-mcp' ),
 		'scopes' => 'mcp:read mcp:write mcp:seo mcp:woocommerce mcp:rest mcp:admin',
-		'desc'   => __( 'Complete governed access protected by RBAC, DLP, HITL & 72h Undo.', 'praisonai-mcp' ),
+		'desc'   => __( 'Broad governed access across content, SEO, WooCommerce & read-only diagnostics (no remote site admin).', 'praisonai-mcp' ),
 	),
 );
 ?>
@@ -538,7 +538,7 @@ $scope_presets = array(
 							<label class="pmcp-check"><input type="checkbox" name="oauth_allow_cimd" value="1" <?php checked( ! empty( $settings['oauth_allow_cimd'] ) ); ?> /> <?php esc_html_e( 'Allow Client ID Metadata Documents (CIMD) — off by default; fetches external JSON only after an administrator is signed in', 'praisonai-mcp' ); ?></label>
 							<label class="pmcp-check"><input type="checkbox" name="allow_pat" value="1" <?php checked( ! empty( $settings['allow_pat'] ) ); ?> /> <?php esc_html_e( 'Allow Scoped Personal Access Tokens (PAT)', 'praisonai-mcp' ); ?></label>
 							<label class="pmcp-check"><input type="checkbox" name="allow_app_passwords" value="1" <?php checked( ! empty( $settings['allow_app_passwords'] ) ); ?> /> <?php esc_html_e( 'Allow WordPress Application Passwords fallback', 'praisonai-mcp' ); ?></label>
-							<label class="pmcp-check"><input type="checkbox" name="abilities_bridge_enabled" value="1" <?php checked( ! empty( $settings['abilities_bridge_enabled'] ) ); ?> /> <?php esc_html_e( 'Import WordPress 6.9+ Abilities into MCP tools', 'praisonai-mcp' ); ?></label>
+							<label class="pmcp-check"><input type="checkbox" name="abilities_bridge_enabled" value="1" <?php checked( ! empty( $settings['abilities_bridge_enabled'] ) ); ?> /> <?php esc_html_e( 'Import REST-exposed WordPress 6.9+ Abilities into MCP tools (opt-in, off by default)', 'praisonai-mcp' ); ?></label>
 							<label class="pmcp-check"><input type="checkbox" name="abilities_bridge_export_enabled" value="1" <?php checked( ! empty( $settings['abilities_bridge_export_enabled'] ) ); ?> /> <?php esc_html_e( 'Export MCP tools into WordPress Abilities API (off by default)', 'praisonai-mcp' ); ?></label>
 							<label class="pmcp-check"><input type="checkbox" name="auto_flush_cache" value="1" <?php checked( ! empty( $settings['auto_flush_cache'] ) ); ?> /> <?php esc_html_e( 'Auto-flush page & object caches after AI edits', 'praisonai-mcp' ); ?></label>
 						</section>
@@ -631,7 +631,7 @@ $scope_presets = array(
 												<pre class="pmcp-code-block"><code><?php echo esc_html( (string) $hitl_json ); ?></code></pre>
 											</details>
 										</td>
-										<td><span class="pmcp-pill"><?php echo esc_html( strtoupper( $a['status'] ) ); ?></span></td>
+										<td><span class="pmcp-pill pmcp-pill--<?php echo esc_attr( $a['status'] ); ?>"><?php echo esc_html( strtoupper( $a['status'] ) ); ?></span></td>
 										<td>
 											<?php if ( 'pending' === $a['status'] ) : ?>
 												<button type="button" class="button button-primary button-small" data-approval-action="approve" data-approval-id="<?php echo esc_attr( $a['approval_uuid'] ); ?>"><?php esc_html_e( 'Approve & Run', 'praisonai-mcp' ); ?></button>

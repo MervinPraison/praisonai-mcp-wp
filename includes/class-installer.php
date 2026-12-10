@@ -16,7 +16,7 @@ if ( ! defined( 'ABSPATH' ) ) {
  */
 class Installer {
 
-	const DB_VERSION = '1.1.0';
+	const DB_VERSION = '1.2.0';
 
 	/**
 	 * Run on plugin activation.
@@ -31,6 +31,10 @@ class Installer {
 			wp_schedule_event( time() + HOUR_IN_SECONDS, 'daily', 'praisonai_mcp_daily_cleanup' );
 		}
 
+		if ( defined( 'PRAISONAI_MCP_VERSION' ) ) {
+			update_option( 'praisonai_mcp_plugin_version', PRAISONAI_MCP_VERSION, false );
+		}
+
 		flush_rewrite_rules();
 	}
 
@@ -43,14 +47,114 @@ class Installer {
 	}
 
 	/**
-	 * Upgrade DB schema automatically if version changed.
+	 * Upgrade DB schema and legacy options automatically when version changes.
 	 */
 	public static function maybe_upgrade() {
-		$current = get_option( 'praisonai_mcp_db_version', '' );
-		if ( self::DB_VERSION !== $current ) {
+		$current        = (string) get_option( 'praisonai_mcp_db_version', '' );
+		$plugin_version = (string) get_option( 'praisonai_mcp_plugin_version', '' );
+		$needs_db       = ( '' === $current || version_compare( $current, self::DB_VERSION, '<' ) || self::DB_VERSION !== $current );
+		$needs_plugin   = ( defined( 'PRAISONAI_MCP_VERSION' ) && PRAISONAI_MCP_VERSION !== $plugin_version );
+
+		if ( $needs_db ) {
+			$had_existing_settings = is_array( get_option( 'praisonai_mcp_settings', null ) );
+			$had_existing_rbac     = is_array( get_option( 'praisonai_mcp_rbac', null ) );
+
 			self::create_tables();
 			self::init_default_options();
 			self::ensure_signing_key();
+
+			if ( ( '' !== $current && version_compare( $current, '1.2.0', '<' ) ) || ( '' === $current && ( $had_existing_settings || $had_existing_rbac ) ) ) {
+				self::migrate_to_1_2_0();
+			}
+		}
+
+		if ( $needs_db || $needs_plugin ) {
+			if ( function_exists( 'wp_next_scheduled' ) && function_exists( 'wp_schedule_event' ) && ! wp_next_scheduled( 'praisonai_mcp_daily_cleanup' ) ) {
+				wp_schedule_event( time() + HOUR_IN_SECONDS, 'daily', 'praisonai_mcp_daily_cleanup' );
+			}
+			if ( defined( 'PRAISONAI_MCP_VERSION' ) ) {
+				update_option( 'praisonai_mcp_plugin_version', PRAISONAI_MCP_VERSION, false );
+			}
+		}
+	}
+
+	/**
+	 * Migrate legacy v1.0.0–v1.0.3 settings and RBAC policies to hardened v1.0.4 (DB 1.2.0) defaults.
+	 */
+	public static function migrate_to_1_2_0() {
+		$removed_tools = array(
+			'toggle_plugin',
+			'update_user_role',
+			'delete_user',
+			'flush_rewrite_rules',
+		);
+
+		$rbac = get_option( 'praisonai_mcp_rbac', null );
+		if ( is_array( $rbac ) ) {
+			$rbac_changed = false;
+
+			$hitl_tools = isset( $rbac['hitl_tools'] ) && is_array( $rbac['hitl_tools'] ) ? $rbac['hitl_tools'] : array();
+			$new_hitl   = array_values( array_diff( $hitl_tools, $removed_tools, array( 'rest_call_endpoint' ) ) );
+			if ( $new_hitl !== $hitl_tools ) {
+				$rbac['hitl_tools'] = $new_hitl;
+				$rbac_changed       = true;
+			}
+
+			$disabled_tools = isset( $rbac['disabled_tools'] ) && is_array( $rbac['disabled_tools'] ) ? $rbac['disabled_tools'] : array();
+			$new_disabled   = array_values( array_diff( $disabled_tools, $removed_tools ) );
+			if ( ! in_array( 'read_debug_log', $new_disabled, true ) ) {
+				$new_disabled[] = 'read_debug_log';
+			}
+			if ( $new_disabled !== $disabled_tools ) {
+				$rbac['disabled_tools'] = $new_disabled;
+				$rbac_changed           = true;
+			}
+
+			if ( isset( $rbac['role_policies'] ) && is_array( $rbac['role_policies'] ) ) {
+				foreach ( $rbac['role_policies'] as $role => $policy ) {
+					if ( isset( $policy['tools'] ) && is_array( $policy['tools'] ) ) {
+						$filtered = array_values( array_diff( $policy['tools'], $removed_tools ) );
+						if ( $filtered !== $policy['tools'] ) {
+							$rbac['role_policies'][ $role ]['tools'] = $filtered;
+							$rbac_changed                            = true;
+						}
+					}
+				}
+			}
+
+			if ( $rbac_changed ) {
+				update_option( 'praisonai_mcp_rbac', $rbac, false );
+			}
+		}
+
+		$settings = get_option( 'praisonai_mcp_settings', null );
+		if ( is_array( $settings ) ) {
+			$settings_changed = false;
+
+			if ( array_key_exists( 'remote_admin_tools_enabled', $settings ) ) {
+				unset( $settings['remote_admin_tools_enabled'] );
+				$settings_changed = true;
+			}
+
+			if ( ! isset( $settings['governed_rest_methods'] ) || array( 'GET' ) !== $settings['governed_rest_methods'] ) {
+				$settings['governed_rest_methods'] = array( 'GET' );
+				$settings_changed                  = true;
+			}
+
+			$legacy_ns = isset( $settings['governed_rest_namespaces'] ) ? trim( (string) $settings['governed_rest_namespaces'] ) : '';
+			if ( 'wp/v2,wc/v3,yoast/v1,rankmath/v1' === $legacy_ns ) {
+				$settings['governed_rest_namespaces'] = 'wp/v2,yoast/v1,rankmath/v1';
+				$settings_changed                     = true;
+			}
+
+			if ( ! isset( $settings['abilities_bridge_enabled'] ) || false !== $settings['abilities_bridge_enabled'] ) {
+				$settings['abilities_bridge_enabled'] = false;
+				$settings_changed                     = true;
+			}
+
+			if ( $settings_changed ) {
+				update_option( 'praisonai_mcp_settings', $settings, false );
+			}
 		}
 	}
 
@@ -193,12 +297,20 @@ class Installer {
 		) {$charset_collate};";
 
 		if ( function_exists( 'dbDelta' ) ) {
+			$had_error = false;
 			foreach ( $sql as $query ) {
+				if ( property_exists( $wpdb, 'last_error' ) ) {
+					$wpdb->last_error = '';
+				}
 				dbDelta( $query );
+				if ( ! empty( $wpdb->last_error ) ) {
+					$had_error = true;
+				}
+			}
+			if ( ! $had_error ) {
+				update_option( 'praisonai_mcp_db_version', self::DB_VERSION, false );
 			}
 		}
-
-		update_option( 'praisonai_mcp_db_version', self::DB_VERSION, false );
 	}
 
 	/**
@@ -274,8 +386,8 @@ class Installer {
 			'audit_retention_days'        => 30,
 			'governed_rest_enabled'       => true,
 			'governed_rest_methods'       => array( 'GET' ),
-			'governed_rest_namespaces'    => 'wp/v2,wc/v3,yoast/v1,rankmath/v1',
-			'abilities_bridge_enabled'    => true,
+			'governed_rest_namespaces'    => 'wp/v2,yoast/v1,rankmath/v1',
+			'abilities_bridge_enabled'    => false,
 			'auto_flush_cache'            => true,
 			'brand_guidelines'            => '',
 			'delete_data_on_uninstall'    => false,
@@ -289,7 +401,9 @@ class Installer {
 	 */
 	public static function get_default_rbac() {
 		return array(
-			'disabled_tools' => array(),
+			'disabled_tools' => array(
+				'read_debug_log',
+			),
 			'hitl_tools'     => array(
 				'delete_post',
 				'update_site_option',
@@ -392,6 +506,24 @@ class Installer {
 		);
 
 		$approvals_table = $wpdb->prefix . 'praisonai_mcp_approvals';
+		$stale_cutoff    = gmdate( 'Y-m-d H:i:s', strtotime( $now ) - 900 );
+		// Transition stale 'executing' approvals (interrupted/timed-out after 15 minutes) to 'failed'.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$wpdb->query(
+			$wpdb->prepare(
+				'UPDATE %i SET status = %s, review_note = CASE WHEN review_note IS NULL OR review_note = %s THEN %s ELSE CONCAT(review_note, %s) END WHERE status = %s AND ( expires_at < %s OR ( reviewed_at IS NOT NULL AND reviewed_at < %s ) OR ( reviewed_at IS NULL AND created_at < %s ) )',
+				$approvals_table,
+				'failed',
+				'',
+				'Execution interrupted or timed out after 15 minutes.',
+				' [Execution interrupted or timed out after 15 minutes.]',
+				'executing',
+				$now,
+				$stale_cutoff,
+				$stale_cutoff
+			)
+		);
+
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$wpdb->query(
 			$wpdb->prepare(
@@ -403,14 +535,44 @@ class Installer {
 			)
 		);
 
-		$days       = max( 1, absint( $settings['audit_retention_days'] ?? 30 ) );
+		$days          = max( 1, absint( $settings['audit_retention_days'] ?? 30 ) );
+		$retention_cut = gmdate( 'Y-m-d H:i:s', strtotime( $now ) - ( $days * DAY_IN_SECONDS ) );
+		// Prune terminal approval rows older than retention window.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$wpdb->query(
+			$wpdb->prepare(
+				'DELETE FROM %i WHERE status IN (%s, %s, %s, %s) AND created_at < %s',
+				$approvals_table,
+				'expired',
+				'rejected',
+				'approved',
+				'failed',
+				$retention_cut
+			)
+		);
+
+		// Prune revoked DCR/CIMD clients older than 30 days to prevent hitting the active/registered client cap.
+		$clients_table    = $wpdb->prefix . 'praisonai_mcp_oauth_clients';
+		$client_prune_cut = gmdate( 'Y-m-d H:i:s', strtotime( $now ) - ( 30 * DAY_IN_SECONDS ) );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$wpdb->query(
+			$wpdb->prepare(
+				'DELETE FROM %i WHERE is_active = %d AND registration_type IN (%s, %s) AND COALESCE(last_used_at, created_at) < %s',
+				$clients_table,
+				0,
+				'dcr',
+				'cimd',
+				$client_prune_cut
+			)
+		);
+
 		$logs_table = $wpdb->prefix . 'praisonai_mcp_audit_logs';
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$wpdb->query(
 			$wpdb->prepare(
 				'DELETE FROM %i WHERE created_at < %s',
 				$logs_table,
-				gmdate( 'Y-m-d H:i:s', strtotime( $now ) - ( $days * DAY_IN_SECONDS ) )
+				$retention_cut
 			)
 		);
 	}

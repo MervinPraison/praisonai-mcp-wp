@@ -4,7 +4,7 @@ Tags: mcp, model context protocol, ai, oauth, woocommerce
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.0.3
+Stable tag: 1.0.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -29,14 +29,14 @@ Connect AI assistants and coding agents — including **Claude.ai**, **Claude De
 
 = Effortless 10-Client Integration & Onboarding =
 
-* **Guided 3-Step Connect AI Wizard**: Select your AI client, pick a permission preset (`Read-Only Analyst`, `Content & SEO Editor`, `WooCommerce Manager`, or `Full Governed Admin`), mint a scoped token, and copy ready-to-use configs — including 1-click install deep links for Cursor and VS Code and complete setup for Grok / xAI, Claude, ChatGPT, Windsurf, Gemini CLI, and PraisonAI.
+* **Guided 3-Step Connect AI Wizard**: Select your AI client, pick a permission preset (`Read-Only Analyst`, `Content & SEO Editor`, `WooCommerce Manager`, or `Governed Editorial & Ops`), mint a scoped token, and copy ready-to-use configs — including 1-click install deep links for Cursor and VS Code and complete setup for Grok / xAI, Claude, ChatGPT, Windsurf, Gemini CLI, and PraisonAI.
 * **Live 5-Point Connection Self-Test**: Verifies REST reachability, pretty permalinks, OAuth 2.1 RFC 9728 discovery, `Authorization` header passthrough, and live MCP JSON-RPC `initialize` + `tools/list` handshakes right inside WP Admin.
 * **Built-In MCP Playground**: Test JSON-RPC 2.0 requests and `_dry_run: true` simulations directly from your dashboard.
 
 = Enterprise Security & Governance (100% Free) =
 
 * **Self-Hosted OAuth 2.1 Server**: Mandatory PKCE (`S256`), RFC 9728 Protected Resource Metadata (`/.well-known/oauth-protected-resource`), RFC 8414 Authorization Server Metadata, RFC 7591 Dynamic Client Registration (DCR), optional Client ID Metadata Documents (CIMD, off by default), RFC 8707 Resource Indicators, RFC 7009 Token Revocation, and OAuth 2.1 Refresh Token Replay Detection.
-* **No Remote Site Administration**: Plugin activation/deactivation, theme switching, user role/account mutations, and mutating REST proxy writes are excluded by design — remote MCP access stays focused on content, blocks, WooCommerce, SEO, forms, cache flushing, read-only diagnostics, and a small allowlist of non-sensitive display/editorial options.
+* **No Remote Site Administration**: Plugin activation/deactivation, theme switching, user role/account mutations, and mutating REST proxy writes are excluded by design — remote MCP access stays focused on content, blocks, WooCommerce, SEO, forms, cache flushing, read-only diagnostics, and a strict allowlist of 17 non-sensitive display/editorial options.
 * **Scoped Personal Access Tokens (PATs) & AI Agent Registry**: Tokens are SHA-256 hashed at rest, always expire, and revoke automatically on user logout, password reset, deletion, or role change.
 * **Granular Role-Based Access Control (RBAC)**: Toggle individual MCP tools globally or per WordPress role, backed by WordPress core capabilities, **Read-Only Safe Mode**, **Drafts-Only Safe Mode**, and anti-tool-poisoning SHA-256 schema fingerprints.
 * **DLP / PII Masking Engine**: Automatically masks emails, phone numbers, Luhn-verified credit cards, SSNs, Bearer tokens, and API secrets before outbound payloads reach AI models.
@@ -49,20 +49,24 @@ Connect AI assistants and coding agents — including **Claude.ai**, **Claude De
 = Full MCP Protocol & WordPress Ecosystem Tools =
 
 * **Streamable HTTP & WP-CLI STDIO Transports**: Full MCP specification support for Tools, Resources (`wordpress://...`), Resource Templates, and Prompts, plus `wp praisonai-mcp serve`.
-* **WordPress 6.9+ Abilities API Bridge**: Imports registered WordPress core/plugin Abilities as governed MCP tools; exporting MCP tools back into Abilities is optional and off by default.
+* **WordPress 6.9+ Abilities API Bridge**: Optional (off by default); when enabled by an administrator, imports only REST-exposed (`show_in_rest => true`) WordPress core/plugin Abilities as governed MCP tools with strict capability and HITL checks. Exporting MCP tools back into Abilities is also optional and off by default.
 * **Block-by-Block Gutenberg Editor**: Parse, update, insert, and delete individual Gutenberg blocks without rewriting whole pages, with automatic multi-plugin cache flushing and HMAC-signed expiring draft preview links.
 * **Site Brand Voice & AI Guidelines**: Persistent editorial guidelines shared with every connected AI client via `initialize.instructions` and `wordpress://site/brand-guidelines`.
 * **Unified Multi-Plugin SEO Suite**: First-class native integration for **Praison AI SEO (`aiseo`)**, **Praison SEO WordPress (`seo-wordpress`)**, **Yoast SEO**, **Rank Math**, **AIOSEO**, and **SEOPress** — plus automated on-page and bulk SEO audits.
 * **WooCommerce**: Products, bulk price adjustments, orders, status updates, HITL-gated refunds, coupons, and store analytics.
 * **Page Builders, ACF & Forms**: Elementor surgical widget editing, Advanced Custom Fields (ACF), Contact Form 7, WPForms, Gravity Forms, and Fluent Forms.
-* **Read-Only Governed REST API Proxy & Safe Developer Tools**: Policy-controlled read-only `GET` REST discovery/invocation (administrative endpoints blocked), post revisions, WP-Cron inspection, read-only DB table overview, and DLP-masked `debug.log` tailing.
+* **Read-Only Governed REST API Proxy & Safe Developer Tools**: Policy-controlled read-only `GET` REST discovery/invocation (administrative endpoints blocked), post revisions, WP-Cron inspection, read-only DB table overview, and optional opt-in (disabled by default) DLP-masked `debug.log` tailing.
 
 == External services ==
 
-PraisonAI MCP Server is 100% self-hosted and does **not** send site usage or telemetry to PraisonAI or other analytics services. Local audit logs stay in your WordPress database. Outbound HTTP requests occur **only** in these explicit cases:
+PraisonAI MCP Server is 100% self-hosted and does **not** send site usage, analytics, or telemetry to PraisonAI or any third-party service. All OAuth tokens, snapshots, and audit logs stay in your own WordPress database. Outbound HTTP requests occur **only** in the two explicit, user-initiated cases below:
 
-1. **OAuth 2.1 Client ID Metadata Documents (CIMD)** — **disabled by default**. If a site administrator enables CIMD under Security settings, WordPress may fetch a client’s public metadata JSON over HTTPS only after the administrator is signed in, using `wp_safe_remote_get()` with SSRF checks.
-2. **Media Sideloading (`upload_media_from_url`)** — only when an authorised MCP client invokes that tool with a public HTTPS URL (SSRF, MIME allowlist, 10MB cap).
+1. **OAuth 2.1 Client ID Metadata Documents (CIMD)** — **disabled by default**. Only when a site administrator explicitly enables CIMD under **PraisonAI MCP → Security** and signs in to authorize an OAuth client whose `client_id` is an `https://` URL will WordPress issue a standard HTTP `GET` request (no redirects, 64 KB cap, strict SSRF protection) to that client’s metadata JSON URL.
+   * **Data transmitted**: Standard HTTP `GET` request headers only (your server’s IP address and the WordPress default `User-Agent`). No WordPress user data, site content, credentials, or telemetry are sent.
+   * **Third-party terms & privacy**: The target host is selected by the connecting OAuth client and approved by the site administrator; use of that host is governed by the respective third-party provider’s own terms of service and privacy policy.
+2. **Media Sideloading (`upload_media_from_url`)** — **only on explicit tool call** by an authenticated, authorized user with media upload permissions. WordPress issues a standard HTTP `GET` request (no redirects, strict SSRF checks, MIME allowlist, 10 MB cap) to download the requested public `https://` image or document URL into the WordPress Media Library.
+   * **Data transmitted**: Standard HTTP `GET` request headers only (your server’s IP address and the WordPress default `User-Agent`). No WordPress user data or credentials are sent.
+   * **Third-party terms & privacy**: The target media URL is chosen explicitly by the authorized caller; access to that URL is governed by the target host’s terms of service and privacy policy.
 
 == Installation ==
 
@@ -94,6 +98,13 @@ Yes. `praisonai-mcp` automatically detects and integrates natively with `aiseo` 
 
 == Changelog ==
 
+= 1.0.4 =
+* **WordPress 7.2 REST & Auth Hardening**: Memoized `/mcp` and `/diagnostics` `permission_callback` evaluation across `WP_REST_Server` multi-pass dispatch so failed auth attempts are counted once, `WP_Error` responses safely emit RFC 9728 `WWW-Authenticate` and `Retry-After` headers, and strict CORS Origin enforcement overrides core wildcard reflection on `/praisonai-mcp/v1` routes.
+* **OAuth 2.1, CIMD & SSRF Hardening**: Disabled CIMD fetching on unauthenticated `/oauth/token` requests, gated new CIMD metadata resolution to signed-in administrators (cached in transients on GET, persisted only on POST approval, zero redirects, 64 KB cap), added a strict OAuth redirect URI sanitizer preserving IDE deep links (`cursor://`, `vscode:`, `claude://`), restricted cookie+nonce playground auth to `manage_options`, hardened SSRF IP/CIDR validation (blocking CGNAT, multicast, NAT64, and malformed `/0` CIDRs), and added Multisite membership checks and user-removal/password-reset token revocation hooks.
+* **Abilities Bridge & HITL Atomic Safety**: Made WordPress 6.9+ Abilities import opt-in (off by default) and restricted to `show_in_rest => true` abilities with capability and destructive-HITL enforcement; made HITL approval claiming and rejection atomic with stale-execution recovery and audit logging.
+* **Tool, Meta, Blocks, WooCommerce & Undo Hardening**: Hardened `update_post_meta` and `acf_update_field` against slashed protected-key bypasses, restricted `update_site_option` with strict per-key validation across 17 non-sensitive display/editorial options, blocked sensitive WP 7.2 / WooCommerce / revision routes in the read-only Governed REST proxy, defaulted `read_debug_log` to disabled (opt-in), scoped `forms_get_entries` to `mcp:admin`, hardened Gutenberg block writes (`wp_slash`, `attrs` sanitization) and WooCommerce per-object capability checks, and fixed plain-string/JSON handling in 72h Undo snapshot restores.
+* **Upgrade Migration, Multisite, Uninstall & Admin Polish**: Bumped DB schema version to `1.2.0` to automatically migrate legacy v1.0.0–v1.0.3 settings/RBAC policies, added network-wide Multisite activation/deactivation/`wp_initialize_site` and full Multisite `uninstall.php` cleanup, moved OAuth consent security headers and page `$title` initialization to `load-{$hook}`, prevented admin JS/nonce exposure on the consent screen, tightened CSV audit export formula neutralization, and bundled the full verbatim GPLv2 `LICENSE`.
+
 = 1.0.3 =
 * Moved `/mcp` REST authentication, IP filtering, and brute-force lockout checks into a dedicated `permission_callback` while preserving RFC 9728 `WWW-Authenticate` discovery headers on 401 responses.
 * Blocked non-editors from reading published password-protected posts via `resources/read`, `get_post`, and `list_posts`.
@@ -118,6 +129,9 @@ Yes. `praisonai-mcp` automatically detects and integrates natively with `aiseo` 
 * Added Core Content, Revisions, Block-by-Block Editor, Expiring Preview Links, Cache Flushing, Praison AI SEO & Praison SEO / Yoast / Rank Math / SEOPress, WooCommerce, Elementor, ACF, Forms, Governed REST Proxy, Safe Dev Diagnostics, and WordPress 6.9+ Abilities API Bridge.
 
 == Upgrade Notice ==
+
+= 1.0.4 =
+Comprehensive security and stability hardening for WordPress 7.2, OAuth 2.1/CIMD/CORS/SSRF, atomic HITL execution, opt-in Abilities Bridge & debug.log reading, automatic v1.0.x option/RBAC migration, and Multisite lifecycle support.
 
 = 1.0.3 =
 Security hardening: proper REST permission_callback, password-protected post checks, removal of remote site administration tools, and WordPress 7.2 compatibility.

@@ -48,8 +48,8 @@ class Tools_Governance implements Tool_Provider {
 						'limit' => array( 'type' => 'integer', 'default' => 25, 'maximum' => 100 ),
 					),
 				),
-				'callback'    => static function ( $args ) {
-					$items = Snapshots::list_snapshots( absint( $args['limit'] ?? 25 ) );
+				'callback'    => static function ( $args, $auth = array() ) {
+					$items = Snapshots::list_snapshots( absint( $args['limit'] ?? 25 ), is_array( $auth ) ? $auth : array() );
 					return array( 'count' => count( $items ), 'snapshots' => $items );
 				},
 			),
@@ -67,8 +67,8 @@ class Tools_Governance implements Tool_Provider {
 						'snapshot_id' => array( 'type' => 'string', 'description' => 'Snapshot UUID or numeric ID.' ),
 					),
 				),
-				'callback'    => static function ( $args ) {
-					return Snapshots::restore( $args['snapshot_id'] ?? '' );
+				'callback'    => static function ( $args, $auth = array() ) {
+					return Snapshots::restore( $args['snapshot_id'] ?? '', is_array( $auth ) ? $auth : array() );
 				},
 			),
 			array(

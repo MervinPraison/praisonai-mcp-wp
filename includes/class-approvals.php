@@ -32,8 +32,28 @@ class Approvals {
 		$uuid       = Security::generate_uuid();
 		$expires_at = gmdate( 'Y-m-d H:i:s', time() + ( $hours * HOUR_IN_SECONDS ) );
 		$table      = $wpdb->prefix . 'praisonai_mcp_approvals';
+		$now        = current_time( 'mysql', true );
 
-		$stored_arguments = is_array( $arguments ) ? $arguments : array();
+		self::normalize_stale_rows();
+
+		// Cap active pending approval queue to prevent unbounded DB growth.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$pending_count = (int) $wpdb->get_var(
+			$wpdb->prepare(
+				'SELECT COUNT(*) FROM %i WHERE status = %s AND expires_at >= %s',
+				$table,
+				'pending',
+				$now
+			)
+		);
+		if ( $pending_count >= 200 ) {
+			return new \WP_Error(
+				'approval_queue_full',
+				__( 'Pending HITL approval queue is full (maximum 200 pending requests). Review or reject existing requests first.', 'praisonai-mcp' )
+			);
+		}
+
+		$stored_arguments                      = is_array( $arguments ) ? $arguments : array();
 		$stored_arguments['_pmcp_auth_scopes'] = array_values( array_unique( (array) ( $auth['scopes'] ?? array() ) ) );
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
@@ -47,7 +67,7 @@ class Approvals {
 				'arguments_json' => wp_json_encode( $stored_arguments ),
 				'status'         => 'pending',
 				'expires_at'     => $expires_at,
-				'created_at'     => current_time( 'mysql', true ),
+				'created_at'     => $now,
 			),
 			array( '%s', '%d', '%s', '%s', '%s', '%s', '%s', '%s' )
 		);
@@ -88,6 +108,40 @@ class Approvals {
 	}
 
 	/**
+	 * Transition stale executing rows (>15m) to failed and expired pending rows to expired.
+	 */
+	private static function normalize_stale_rows() {
+		global $wpdb;
+
+		$table        = $wpdb->prefix . 'praisonai_mcp_approvals';
+		$now          = current_time( 'mysql', true );
+		$stale_cutoff = gmdate( 'Y-m-d H:i:s', time() - 900 );
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$wpdb->query(
+			$wpdb->prepare(
+				'UPDATE %i SET status = %s, result_json = %s WHERE status = %s AND reviewed_at IS NOT NULL AND reviewed_at < %s',
+				$table,
+				'failed',
+				wp_json_encode( array( 'error' => 'Execution timed out or terminated unexpectedly.' ) ),
+				'executing',
+				$stale_cutoff
+			)
+		);
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$wpdb->query(
+			$wpdb->prepare(
+				'UPDATE %i SET status = %s WHERE status = %s AND expires_at < %s',
+				$table,
+				'expired',
+				'pending',
+				$now
+			)
+		);
+	}
+
+	/**
 	 * Fetch an approval request by UUID.
 	 *
 	 * @param string $uuid Approval UUID.
@@ -96,6 +150,9 @@ class Approvals {
 	public static function get_by_uuid( $uuid ) {
 		global $wpdb;
 		$table = $wpdb->prefix . 'praisonai_mcp_approvals';
+
+		self::normalize_stale_rows();
+
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$row = $wpdb->get_row(
 			$wpdb->prepare(
@@ -109,8 +166,36 @@ class Approvals {
 		if ( ! $row ) {
 			return null;
 		}
+		if ( 'executing' === $row['status'] && ! empty( $row['reviewed_at'] ) && strtotime( $row['reviewed_at'] ) < ( time() - 900 ) ) {
+			$row['status'] = 'failed';
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			$wpdb->update(
+				$table,
+				array(
+					'status'      => 'failed',
+					'result_json' => wp_json_encode( array( 'error' => 'Execution timed out or terminated unexpectedly.' ) ),
+				),
+				array(
+					'id'     => (int) $row['id'],
+					'status' => 'executing',
+				),
+				array( '%s', '%s' ),
+				array( '%d', '%s' )
+			);
+		}
 		if ( 'pending' === $row['status'] && strtotime( $row['expires_at'] ) < time() ) {
 			$row['status'] = 'expired';
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			$wpdb->update(
+				$table,
+				array( 'status' => 'expired' ),
+				array(
+					'id'     => (int) $row['id'],
+					'status' => 'pending',
+				),
+				array( '%s' ),
+				array( '%d', '%s' )
+			);
 		}
 		return $row;
 	}
@@ -118,7 +203,7 @@ class Approvals {
 	/**
 	 * List recent approval requests.
 	 *
-	 * @param string $status Optional status filter ('pending', 'approved', 'rejected', 'expired', '').
+	 * @param string $status Optional status filter ('pending', 'executing', 'approved', 'rejected', 'expired', 'failed', '').
 	 * @param int    $limit  Max rows.
 	 * @return array
 	 */
@@ -127,9 +212,11 @@ class Approvals {
 		$table = $wpdb->prefix . 'praisonai_mcp_approvals';
 		$limit = min( 200, max( 1, (int) $limit ) );
 
+		self::normalize_stale_rows();
+
 		if ( '' !== $status ) {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-			return (array) $wpdb->get_results(
+			$rows = (array) $wpdb->get_results(
 				$wpdb->prepare(
 					'SELECT * FROM %i WHERE status = %s ORDER BY id DESC LIMIT %d',
 					$table,
@@ -138,21 +225,33 @@ class Approvals {
 				),
 				ARRAY_A
 			);
+		} else {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			$rows = (array) $wpdb->get_results(
+				$wpdb->prepare(
+					'SELECT * FROM %i ORDER BY id DESC LIMIT %d',
+					$table,
+					$limit
+				),
+				ARRAY_A
+			);
 		}
 
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		return (array) $wpdb->get_results(
-			$wpdb->prepare(
-				'SELECT * FROM %i ORDER BY id DESC LIMIT %d',
-				$table,
-				$limit
-			),
-			ARRAY_A
-		);
+		$now_ts = time();
+		foreach ( $rows as &$row ) {
+			if ( 'executing' === ( $row['status'] ?? '' ) && ! empty( $row['reviewed_at'] ) && strtotime( $row['reviewed_at'] ) < ( $now_ts - 900 ) ) {
+				$row['status'] = 'failed';
+			} elseif ( 'pending' === ( $row['status'] ?? '' ) && ! empty( $row['expires_at'] ) && strtotime( $row['expires_at'] ) < $now_ts ) {
+				$row['status'] = 'expired';
+			}
+		}
+		unset( $row );
+
+		return $rows;
 	}
 
 	/**
-	 * Approve and execute a pending HITL request.
+	 * Approve and execute a pending HITL request atomically.
 	 *
 	 * @param string $uuid        Approval UUID.
 	 * @param int    $reviewer_id Reviewing admin user ID.
@@ -170,12 +269,15 @@ class Approvals {
 		if ( ! $row ) {
 			return new \WP_Error( 'not_found', __( 'Approval request not found.', 'praisonai-mcp' ) );
 		}
-		if ( 'pending' !== $row['status'] ) {
+		if ( 'pending' !== $row['status'] || strtotime( $row['expires_at'] ) < time() ) {
 			return new \WP_Error( 'invalid_state', __( 'Approval request is no longer pending.', 'praisonai-mcp' ) );
 		}
 
-		$arguments = json_decode( (string) $row['arguments_json'], true ) ?: array();
-		$scopes    = array();
+		$arguments = json_decode( (string) $row['arguments_json'], true );
+		if ( ! is_array( $arguments ) ) {
+			$arguments = array();
+		}
+		$scopes = array();
 		if ( isset( $arguments['_pmcp_auth_scopes'] ) && is_array( $arguments['_pmcp_auth_scopes'] ) ) {
 			$scopes = $arguments['_pmcp_auth_scopes'];
 		}
@@ -194,44 +296,125 @@ class Approvals {
 			return new \WP_Error( 'unknown_tool', __( 'Tool is no longer registered.', 'praisonai-mcp' ) );
 		}
 
-		$prev_user = get_current_user_id();
-		wp_set_current_user( (int) $row['user_id'] );
-
+		// Validate RBAC and Prompt Guard BEFORE atomically claiming the row.
 		$allowed = RBAC::can_execute_tool( $tool, $auth );
 		if ( is_wp_error( $allowed ) ) {
-			wp_set_current_user( $prev_user );
 			return $allowed;
 		}
 
-		$result = Plugin::instance()->mcp_server()->execute_tool_bypass_hitl( $row['tool_name'], $arguments, $auth );
-		wp_set_current_user( $prev_user );
+		$guard = Prompt_Guard::inspect_arguments( $row['tool_name'], $arguments );
+		if ( is_wp_error( $guard ) ) {
+			return $guard;
+		}
 
-		$status      = is_wp_error( $result ) ? 'failed' : 'approved';
-		$result_data = is_wp_error( $result )
-			? array( 'error' => $result->get_error_message() )
-			: $result;
+		$table      = $wpdb->prefix . 'praisonai_mcp_approvals';
+		$now        = current_time( 'mysql', true );
+		$clean_note = sanitize_text_field( $note );
+		$row_id     = (int) $row['id'];
 
-		$table = $wpdb->prefix . 'praisonai_mcp_approvals';
+		// Atomically claim the pending request so concurrent reviewers cannot double-execute.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$claimed = $wpdb->query(
+			$wpdb->prepare(
+				'UPDATE %i SET status = %s, reviewed_by = %d, review_note = %s, reviewed_at = %s WHERE id = %d AND status = %s AND expires_at >= %s',
+				$table,
+				'executing',
+				absint( $reviewer_id ),
+				$clean_note,
+				$now,
+				$row_id,
+				'pending',
+				$now
+			)
+		);
+		if ( false === $claimed || 1 !== (int) $wpdb->rows_affected ) {
+			return new \WP_Error( 'already_processed', __( 'Approval request was already processed or expired.', 'praisonai-mcp' ) );
+		}
+
+		// Shutdown fallback ensures fatal errors/timeouts never leave the row stuck in executing.
+		$exec_state = (object) array( 'finished' => false );
+		register_shutdown_function(
+			static function () use ( $exec_state, $row_id, $table ) {
+				if ( $exec_state->finished ) {
+					return;
+				}
+				global $wpdb;
+				if ( ! $wpdb ) {
+					return;
+				}
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+				$wpdb->query(
+					$wpdb->prepare(
+						'UPDATE %i SET status = %s, result_json = %s, reviewed_at = %s WHERE id = %d AND status = %s',
+						$table,
+						'failed',
+						wp_json_encode( array( 'error' => 'Execution terminated unexpectedly before completion.' ) ),
+						current_time( 'mysql', true ),
+						$row_id,
+						'executing'
+					)
+				);
+			}
+		);
+
+		$prev_user = get_current_user_id();
+		$started   = microtime( true );
+		try {
+			wp_set_current_user( (int) $row['user_id'] );
+			$result = Plugin::instance()->mcp_server()->execute_tool_bypass_hitl( $row['tool_name'], $arguments, $auth );
+		} catch ( \Throwable $e ) {
+			$result = new \WP_Error( 'hitl_execution_exception', __( 'Approved tool execution failed due to an internal error.', 'praisonai-mcp' ) );
+		} finally {
+			wp_set_current_user( $prev_user );
+		}
+
+		$duration_ms  = (int) round( ( microtime( true ) - $started ) * 1000 );
+		$is_error     = is_wp_error( $result );
+		$status       = $is_error ? 'failed' : 'approved';
+		$return_val   = $is_error ? $result : DLP::mask_payload( $result );
+		$result_data  = $is_error
+			? array( 'error' => DLP::mask_string( $result->get_error_message(), true ) )
+			: DLP::mask_payload( $result, true );
+		$scrubbed_arg = DLP::mask_payload( $arguments, true );
+		$snapshot_id  = ( ! $is_error && is_array( $result ) && isset( $result['_snapshot_id'] ) ) ? absint( $result['_snapshot_id'] ) : 0;
+
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		$wpdb->update(
 			$table,
 			array(
-				'status'      => $status,
-				'result_json' => wp_json_encode( DLP::mask_payload( $result_data, true ) ),
-				'reviewed_by' => absint( $reviewer_id ),
-				'review_note' => sanitize_text_field( $note ),
-				'reviewed_at' => current_time( 'mysql', true ),
+				'status'         => $status,
+				'arguments_json' => wp_json_encode( $scrubbed_arg ),
+				'result_json'    => wp_json_encode( $result_data ),
+				'reviewed_by'    => absint( $reviewer_id ),
+				'review_note'    => $clean_note,
+				'reviewed_at'    => current_time( 'mysql', true ),
 			),
-			array( 'id' => (int) $row['id'] ),
-			array( '%s', '%s', '%d', '%s', '%s' ),
+			array( 'id' => $row_id ),
+			array( '%s', '%s', '%s', '%d', '%s', '%s' ),
 			array( '%d' )
 		);
 
-		return $result;
+		$exec_state->finished = true;
+
+		Audit_Log::record(
+			array(
+				'user_id'       => (int) $row['user_id'],
+				'client_id'     => (string) $row['client_id'],
+				'method'        => 'hitl/approve',
+				'tool_name'     => (string) $row['tool_name'],
+				'arguments'     => $arguments,
+				'status'        => $is_error ? 'error' : 'approved',
+				'error_message' => $is_error ? $result->get_error_message() : '',
+				'duration_ms'   => $duration_ms,
+				'snapshot_id'   => $snapshot_id,
+			)
+		);
+
+		return $return_val;
 	}
 
 	/**
-	 * Reject a pending HITL request.
+	 * Reject a pending HITL request atomically.
 	 *
 	 * @param string $uuid        Approval UUID.
 	 * @param int    $reviewer_id Admin user ID.
@@ -241,24 +424,52 @@ class Approvals {
 	public static function reject( $uuid, $reviewer_id, $note = '' ) {
 		global $wpdb;
 
+		if ( ! user_can( (int) $reviewer_id, 'manage_options' ) ) {
+			return new \WP_Error( 'forbidden', __( 'Only a site administrator may reject HITL requests.', 'praisonai-mcp' ) );
+		}
+
 		$row = self::get_by_uuid( $uuid );
 		if ( ! $row || 'pending' !== $row['status'] ) {
 			return new \WP_Error( 'invalid_state', __( 'Approval request is not pending.', 'praisonai-mcp' ) );
 		}
 
+		$arguments = json_decode( (string) $row['arguments_json'], true );
+		if ( ! is_array( $arguments ) ) {
+			$arguments = array();
+		}
+		unset( $arguments['_pmcp_auth_scopes'] );
+		$scrubbed_arg = DLP::mask_payload( $arguments, true );
+
 		$table = $wpdb->prefix . 'praisonai_mcp_approvals';
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
-		$wpdb->update(
-			$table,
+		$now   = current_time( 'mysql', true );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$updated = $wpdb->query(
+			$wpdb->prepare(
+				'UPDATE %i SET status = %s, arguments_json = %s, reviewed_by = %d, review_note = %s, reviewed_at = %s WHERE id = %d AND status = %s AND expires_at >= %s',
+				$table,
+				'rejected',
+				wp_json_encode( $scrubbed_arg ),
+				absint( $reviewer_id ),
+				sanitize_text_field( $note ),
+				$now,
+				(int) $row['id'],
+				'pending',
+				$now
+			)
+		);
+		if ( false === $updated || 1 !== (int) $wpdb->rows_affected ) {
+			return new \WP_Error( 'invalid_state', __( 'Approval request is no longer pending.', 'praisonai-mcp' ) );
+		}
+
+		Audit_Log::record(
 			array(
-				'status'      => 'rejected',
-				'reviewed_by' => absint( $reviewer_id ),
-				'review_note' => sanitize_text_field( $note ),
-				'reviewed_at' => current_time( 'mysql', true ),
-			),
-			array( 'id' => (int) $row['id'] ),
-			array( '%s', '%d', '%s', '%s' ),
-			array( '%d' )
+				'user_id'   => (int) $row['user_id'],
+				'client_id' => (string) $row['client_id'],
+				'method'    => 'hitl/reject',
+				'tool_name' => (string) $row['tool_name'],
+				'arguments' => $arguments,
+				'status'    => 'rejected',
+			)
 		);
 
 		return true;

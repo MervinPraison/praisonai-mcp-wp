@@ -7,6 +7,7 @@
 
 namespace PraisonAI_MCP\Tools;
 
+use PraisonAI_MCP\Security;
 use PraisonAI_MCP\Snapshots;
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -167,6 +168,12 @@ class Tools_Blocks implements Tool_Provider {
 		if ( ! current_user_can( 'edit_post', $post_id ) ) {
 			return new \WP_Error( 'forbidden', __( 'Permission denied.', 'praisonai-mcp' ) );
 		}
+
+		$writable = Security::assert_drafts_only_post_writable( $post );
+		if ( is_wp_error( $writable ) ) {
+			return $writable;
+		}
+
 		if ( ! preg_match( '/^\d+(?:\.\d+)*$/', $path ) ) {
 			return new \WP_Error( 'invalid_path', __( 'block_path must be a dot-delimited non-negative index path like "0" or "1.2".', 'praisonai-mcp' ) );
 		}
@@ -174,7 +181,7 @@ class Tools_Blocks implements Tool_Provider {
 		$blocks  = self::filter_non_empty_blocks( parse_blocks( $post->post_content ) );
 		$indices = array_map( 'intval', explode( '.', $path ) );
 
-		$ref = &$blocks;
+		$ref  = &$blocks;
 		$last = count( $indices ) - 1;
 		for ( $i = 0; $i <= $last; $i++ ) {
 			$idx = $indices[ $i ];
@@ -188,10 +195,20 @@ class Tools_Blocks implements Tool_Provider {
 			}
 		}
 
+		$target_name      = (string) ( $target['blockName'] ?? '' );
+		$allow_unfiltered = current_user_can( 'unfiltered_html' );
+		if ( in_array( $target_name, array( 'core/html', 'core/shortcode' ), true ) && ! $allow_unfiltered ) {
+			return new \WP_Error( 'forbidden', __( 'Updating core/html or core/shortcode blocks requires the unfiltered_html capability.', 'praisonai-mcp' ) );
+		}
+		if ( isset( $args['inner_html'] ) && ! empty( $target['innerBlocks'] ) ) {
+			return new \WP_Error( 'container_block_protected', __( 'Cannot replace inner_html on a container block with innerBlocks; update child blocks by path instead.', 'praisonai-mcp' ) );
+		}
+
 		$snapshot_id = Snapshots::capture_post( $post_id, 'update_post_block' );
 
 		if ( isset( $args['attrs'] ) && is_array( $args['attrs'] ) ) {
-			$target['attrs'] = array_merge( (array) ( $target['attrs'] ?? array() ), $args['attrs'] );
+			$clean_attrs     = self::sanitize_block_attrs( $args['attrs'], $allow_unfiltered );
+			$target['attrs'] = array_merge( (array) ( $target['attrs'] ?? array() ), $clean_attrs );
 		}
 		if ( isset( $args['inner_html'] ) ) {
 			$clean_html             = wp_kses_post( (string) $args['inner_html'] );
@@ -203,7 +220,7 @@ class Tools_Blocks implements Tool_Provider {
 		$res        = wp_update_post(
 			array(
 				'ID'           => $post_id,
-				'post_content' => $serialized,
+				'post_content' => wp_slash( $serialized ),
 			),
 			true
 		);
@@ -239,16 +256,28 @@ class Tools_Blocks implements Tool_Provider {
 		if ( ! current_user_can( 'edit_post', $post_id ) ) {
 			return new \WP_Error( 'forbidden', __( 'Permission denied.', 'praisonai-mcp' ) );
 		}
-		if ( ! preg_match( '/^[a-z0-9-]+\/[a-z0-9-]+$/', $block_name ) ) {
+
+		$writable = Security::assert_drafts_only_post_writable( $post );
+		if ( is_wp_error( $writable ) ) {
+			return $writable;
+		}
+
+		if ( ! preg_match( '/^[a-z0-9\-]+\/[a-z0-9\-]+$/', $block_name ) ) {
 			return new \WP_Error( 'invalid_block_name', __( 'Invalid Gutenberg block_name format (expected namespace/block).', 'praisonai-mcp' ) );
+		}
+
+		$allow_unfiltered = current_user_can( 'unfiltered_html' );
+		if ( in_array( $block_name, array( 'core/html', 'core/shortcode' ), true ) && ! $allow_unfiltered ) {
+			return new \WP_Error( 'forbidden', __( 'Inserting core/html or core/shortcode blocks requires the unfiltered_html capability.', 'praisonai-mcp' ) );
 		}
 
 		$snapshot_id = Snapshots::capture_post( $post_id, 'insert_post_block' );
 		$blocks      = self::filter_non_empty_blocks( parse_blocks( $post->post_content ) );
 		$clean_html  = wp_kses_post( (string) ( $args['inner_html'] ?? '' ) );
+		$clean_attrs = isset( $args['attrs'] ) && is_array( $args['attrs'] ) ? self::sanitize_block_attrs( $args['attrs'], $allow_unfiltered ) : array();
 		$new_block   = array(
 			'blockName'    => $block_name,
-			'attrs'        => isset( $args['attrs'] ) && is_array( $args['attrs'] ) ? $args['attrs'] : array(),
+			'attrs'        => $clean_attrs,
 			'innerBlocks'  => array(),
 			'innerHTML'    => $clean_html,
 			'innerContent' => array( $clean_html ),
@@ -265,7 +294,7 @@ class Tools_Blocks implements Tool_Provider {
 		$res = wp_update_post(
 			array(
 				'ID'           => $post_id,
-				'post_content' => serialize_blocks( $blocks ),
+				'post_content' => wp_slash( serialize_blocks( $blocks ) ),
 			),
 			true
 		);
@@ -302,6 +331,11 @@ class Tools_Blocks implements Tool_Provider {
 			return new \WP_Error( 'forbidden', __( 'Permission denied.', 'praisonai-mcp' ) );
 		}
 
+		$writable = Security::assert_drafts_only_post_writable( $post );
+		if ( is_wp_error( $writable ) ) {
+			return $writable;
+		}
+
 		$blocks = self::filter_non_empty_blocks( parse_blocks( $post->post_content ) );
 		if ( ! isset( $blocks[ $index ] ) ) {
 			return new \WP_Error( 'block_not_found', __( 'Block index out of range.', 'praisonai-mcp' ) );
@@ -314,7 +348,7 @@ class Tools_Blocks implements Tool_Provider {
 		$res = wp_update_post(
 			array(
 				'ID'           => $post_id,
-				'post_content' => serialize_blocks( $blocks ),
+				'post_content' => wp_slash( serialize_blocks( $blocks ) ),
 			),
 			true
 		);
@@ -364,6 +398,41 @@ class Tools_Blocks implements Tool_Provider {
 	}
 
 	/**
+	 * Recursively sanitize Gutenberg block attributes (strips HTML tags, dangerous URI schemes, and style.css without unfiltered_html).
+	 *
+	 * @param array  $attrs            Raw block attributes.
+	 * @param bool   $allow_unfiltered Whether current user holds unfiltered_html.
+	 * @param string $parent_key       Parent attribute key.
+	 * @param int    $depth            Current recursion depth.
+	 * @return array
+	 */
+	private static function sanitize_block_attrs( $attrs, $allow_unfiltered = false, $parent_key = '', $depth = 0 ) {
+		if ( ! is_array( $attrs ) || $depth > 10 ) {
+			return array();
+		}
+		$clean = array();
+		foreach ( $attrs as $key => $val ) {
+			$clean_key = is_int( $key ) ? $key : sanitize_text_field( (string) $key );
+			if ( ! $allow_unfiltered && 'style' === $parent_key && 'css' === strtolower( (string) $clean_key ) ) {
+				continue;
+			}
+			if ( is_array( $val ) ) {
+				$clean[ $clean_key ] = self::sanitize_block_attrs( $val, $allow_unfiltered, strtolower( (string) $clean_key ), $depth + 1 );
+			} elseif ( is_string( $val ) ) {
+				$sanitized = wp_strip_all_tags( $val );
+				$collapsed = preg_replace( '/[\x00-\x20]+/', '', $sanitized );
+				if ( is_string( $collapsed ) && preg_match( '/^(?:javascript|vbscript|data):/i', $collapsed ) ) {
+					$sanitized = '';
+				}
+				$clean[ $clean_key ] = $sanitized;
+			} elseif ( is_bool( $val ) || is_int( $val ) || is_float( $val ) || null === $val ) {
+				$clean[ $clean_key ] = $val;
+			}
+		}
+		return $clean;
+	}
+
+	/**
 	 * Remove whitespace-only freeform blocks produced by parse_blocks().
 	 *
 	 * @param array $blocks Parsed blocks.
@@ -377,7 +446,7 @@ class Tools_Blocks implements Tool_Provider {
 			}
 			$out[] = $block;
 		}
-		return array_values( $out );
+		return $out;
 	}
 
 	/**

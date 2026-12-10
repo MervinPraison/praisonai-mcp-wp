@@ -38,36 +38,59 @@ class Audit_Log {
 			$args_json = substr( $args_json, 0, 16384 ) . '...[truncated]';
 		}
 
-		// Fetch previous entry_hash to link the tamper-evident chain.
+		$error_message = sanitize_text_field( (string) ( $entry['error_message'] ?? '' ) );
+		if ( '' !== $error_message ) {
+			$error_message = DLP::mask_string( $error_message, true );
+		}
+
+		$blog_id   = function_exists( 'get_current_blog_id' ) ? (int) get_current_blog_id() : 1;
+		$lock_name = 'pmcp_audit_' . substr( md5( $wpdb->prefix . '_' . $blog_id ), 0, 24 );
+		$got_lock  = false;
+
+		// Serialize chain tail read + insert across concurrent requests.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		$prev_row  = $wpdb->get_row( $wpdb->prepare( 'SELECT entry_hash FROM %i ORDER BY id DESC LIMIT %d', $table, 1 ), ARRAY_A );
-		$prev_hash = ! empty( $prev_row['entry_hash'] ) ? (string) $prev_row['entry_hash'] : str_repeat( '0', 64 );
+		$lock_res = $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, %d)', $lock_name, 5 ) );
+		if ( 1 === (int) $lock_res ) {
+			$got_lock = true;
+		}
 
-		$created_at = current_time( 'mysql', true );
-		$record     = array(
-			'request_id'     => sanitize_text_field( (string) ( $entry['request_id'] ?? '' ) ),
-			'user_id'        => absint( $entry['user_id'] ?? 0 ),
-			'client_id'      => sanitize_text_field( (string) ( $entry['client_id'] ?? '' ) ),
-			'method'         => sanitize_text_field( (string) ( $entry['method'] ?? '' ) ),
-			'tool_name'      => sanitize_text_field( (string) ( $entry['tool_name'] ?? '' ) ),
-			'arguments_json' => (string) $args_json,
-			'status'         => sanitize_key( (string) ( $entry['status'] ?? 'success' ) ),
-			'error_message'  => sanitize_text_field( (string) ( $entry['error_message'] ?? '' ) ),
-			'ip_address'     => sanitize_text_field( (string) ( $entry['ip_address'] ?? Security::get_client_ip() ) ),
-			'duration_ms'    => absint( $entry['duration_ms'] ?? 0 ),
-			'snapshot_id'    => absint( $entry['snapshot_id'] ?? 0 ),
-			'prev_hash'      => $prev_hash,
-			'created_at'     => $created_at,
-		);
+		try {
+			// Fetch previous entry_hash to link the tamper-evident chain.
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			$prev_row  = $wpdb->get_row( $wpdb->prepare( 'SELECT entry_hash FROM %i ORDER BY id DESC LIMIT %d', $table, 1 ), ARRAY_A );
+			$prev_hash = ! empty( $prev_row['entry_hash'] ) ? (string) $prev_row['entry_hash'] : str_repeat( '0', 64 );
 
-		$record['entry_hash'] = self::compute_entry_hash( $record );
+			$created_at = current_time( 'mysql', true );
+			$record     = array(
+				'request_id'     => sanitize_text_field( (string) ( $entry['request_id'] ?? '' ) ),
+				'user_id'        => absint( $entry['user_id'] ?? 0 ),
+				'client_id'      => sanitize_text_field( (string) ( $entry['client_id'] ?? '' ) ),
+				'method'         => sanitize_text_field( (string) ( $entry['method'] ?? '' ) ),
+				'tool_name'      => sanitize_text_field( (string) ( $entry['tool_name'] ?? '' ) ),
+				'arguments_json' => (string) $args_json,
+				'status'         => sanitize_key( (string) ( $entry['status'] ?? 'success' ) ),
+				'error_message'  => $error_message,
+				'ip_address'     => sanitize_text_field( (string) ( $entry['ip_address'] ?? Security::get_client_ip() ) ),
+				'duration_ms'    => absint( $entry['duration_ms'] ?? 0 ),
+				'snapshot_id'    => absint( $entry['snapshot_id'] ?? 0 ),
+				'prev_hash'      => $prev_hash,
+				'created_at'     => $created_at,
+			);
 
-		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
-		$wpdb->insert(
-			$table,
-			$record,
-			array( '%s', '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%d', '%d', '%s', '%s', '%s' )
-		);
+			$record['entry_hash'] = self::compute_entry_hash( $record );
+
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			$wpdb->insert(
+				$table,
+				$record,
+				array( '%s', '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%d', '%d', '%s', '%s', '%s' )
+			);
+		} finally {
+			if ( $got_lock ) {
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+				$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock_name ) );
+			}
+		}
 	}
 
 	/**
@@ -128,8 +151,12 @@ class Audit_Log {
 		$prev_entry = null;
 
 		foreach ( $rows as $row ) {
-			if ( empty( $row['entry_hash'] ) ) {
-				continue;
+			if ( empty( $row['entry_hash'] ) || ! is_string( $row['entry_hash'] ) ) {
+				return array(
+					'valid'     => false,
+					'checked'   => count( $rows ),
+					'broken_id' => (int) $row['id'],
+				);
 			}
 			$expected = self::compute_entry_hash( $row );
 			if ( ! hash_equals( $expected, (string) $row['entry_hash'] ) ) {

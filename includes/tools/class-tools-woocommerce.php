@@ -7,6 +7,7 @@
 
 namespace PraisonAI_MCP\Tools;
 
+use PraisonAI_MCP\Security;
 use PraisonAI_MCP\Snapshots;
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -248,14 +249,35 @@ class Tools_WooCommerce implements Tool_Provider {
 	}
 
 	/**
+	 * Check whether the current user may read a WooCommerce product.
+	 *
+	 * @param int $product_id Product post ID.
+	 * @return bool
+	 */
+	private static function can_read_product( $product_id ) {
+		$post = get_post( $product_id );
+		if ( ! $post ) {
+			return false;
+		}
+		$is_public = 'publish' === $post->post_status && empty( $post->post_password );
+		return $is_public || current_user_can( 'edit_post', $product_id );
+	}
+
+	/**
 	 * Tool: woo_list_products.
 	 *
 	 * @param array $args Args.
 	 * @return array
 	 */
 	public function tool_list_products( $args ) {
+		$allowed_statuses = array( 'publish', 'draft', 'pending', 'private', 'any' );
+		$status           = sanitize_key( (string) ( $args['status'] ?? 'publish' ) );
+		if ( ! in_array( $status, $allowed_statuses, true ) ) {
+			$status = 'publish';
+		}
+
 		$query = array(
-			'status' => sanitize_key( $args['status'] ?? 'publish' ),
+			'status' => $status,
 			'limit'  => min( 100, max( 1, absint( $args['limit'] ?? 20 ) ) ),
 			'page'   => max( 1, absint( $args['page'] ?? 1 ) ),
 		);
@@ -269,8 +291,12 @@ class Tools_WooCommerce implements Tool_Provider {
 		$products = wc_get_products( $query );
 		$out      = array();
 		foreach ( $products as $p ) {
+			$pid = (int) $p->get_id();
+			if ( ! self::can_read_product( $pid ) ) {
+				continue;
+			}
 			$out[] = array(
-				'id'             => (int) $p->get_id(),
+				'id'             => $pid,
 				'name'           => $p->get_name(),
 				'sku'            => $p->get_sku(),
 				'price'          => $p->get_price(),
@@ -299,6 +325,9 @@ class Tools_WooCommerce implements Tool_Provider {
 		if ( ! $p ) {
 			return new \WP_Error( 'not_found', __( 'WooCommerce product not found.', 'praisonai-mcp' ) );
 		}
+		if ( ! self::can_read_product( (int) $p->get_id() ) ) {
+			return new \WP_Error( 'forbidden', __( 'You do not have permission to view this product.', 'praisonai-mcp' ) );
+		}
 		return array(
 			'id'                => (int) $p->get_id(),
 			'name'              => $p->get_name(),
@@ -321,9 +350,22 @@ class Tools_WooCommerce implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_create_product( $args ) {
+		$allowed_statuses = array( 'draft', 'pending', 'publish' );
+		$status           = sanitize_key( (string) ( $args['status'] ?? 'draft' ) );
+		if ( ! in_array( $status, $allowed_statuses, true ) ) {
+			return new \WP_Error( 'invalid_status', __( 'Invalid WooCommerce product status.', 'praisonai-mcp' ) );
+		}
+
+		$settings = Security::get_settings();
+		if ( ! empty( $settings['drafts_only_mode'] ) ) {
+			$status = 'draft';
+		} elseif ( 'draft' !== $status && ! current_user_can( 'publish_products' ) ) {
+			return new \WP_Error( 'forbidden', __( 'You do not have permission to publish products.', 'praisonai-mcp' ) );
+		}
+
 		$product = new \WC_Product_Simple();
 		$product->set_name( sanitize_text_field( (string) ( $args['name'] ?? '' ) ) );
-		$product->set_status( sanitize_key( $args['status'] ?? 'draft' ) );
+		$product->set_status( $status );
 		if ( isset( $args['regular_price'] ) ) {
 			$product->set_regular_price( sanitize_text_field( (string) $args['regular_price'] ) );
 		}
@@ -345,7 +387,7 @@ class Tools_WooCommerce implements Tool_Provider {
 		}
 
 		$id = $product->save();
-		return array( 'product_id' => (int) $id, 'url' => get_permalink( $id ) );
+		return array( 'product_id' => (int) $id, 'status' => $status, 'url' => get_permalink( $id ) );
 	}
 
 	/**
@@ -356,9 +398,17 @@ class Tools_WooCommerce implements Tool_Provider {
 	 */
 	public function tool_update_product( $args ) {
 		$id = absint( $args['product_id'] ?? 0 );
-		$p  = wc_get_product( $id );
+		$p  = $id ? wc_get_product( $id ) : null;
 		if ( ! $p ) {
 			return new \WP_Error( 'not_found', __( 'Product not found.', 'praisonai-mcp' ) );
+		}
+		if ( ! current_user_can( 'edit_post', $id ) ) {
+			return new \WP_Error( 'forbidden', __( 'You do not have permission to edit this product.', 'praisonai-mcp' ) );
+		}
+
+		$writable = Security::assert_drafts_only_post_writable( get_post( $id ) );
+		if ( is_wp_error( $writable ) ) {
+			return $writable;
 		}
 
 		$snapshot_id = Snapshots::capture_post( $id, 'woo_update_product' );
@@ -407,10 +457,21 @@ class Tools_WooCommerce implements Tool_Provider {
 		$percent = max( -90, min( 500, (float) ( $args['percent_change'] ?? 0 ) ) );
 		$factor  = 1 + ( $percent / 100 );
 		$updated = array();
+		$skipped = array();
 
 		foreach ( $ids as $id ) {
-			$p = wc_get_product( $id );
-			if ( ! $p || '' === $p->get_regular_price() ) {
+			$p    = $id ? wc_get_product( $id ) : null;
+			$post = $id ? get_post( $id ) : null;
+			if ( ! $p || ! $post || '' === $p->get_regular_price() ) {
+				continue;
+			}
+			if ( ! current_user_can( 'edit_post', $id ) ) {
+				$skipped[] = array( 'product_id' => $id, 'reason' => 'forbidden' );
+				continue;
+			}
+			$writable = Security::assert_drafts_only_post_writable( $post );
+			if ( is_wp_error( $writable ) ) {
+				$skipped[] = array( 'product_id' => $id, 'reason' => $writable->get_error_code() );
 				continue;
 			}
 			Snapshots::capture_post( $id, 'woo_bulk_update_prices' );
@@ -421,8 +482,10 @@ class Tools_WooCommerce implements Tool_Provider {
 			$updated[] = array( 'product_id' => $id, 'old_price' => $old, 'new_price' => $new );
 		}
 
-		Tools_Site_Admin::maybe_auto_flush_cache();
-		return array( 'updated_count' => count( $updated ), 'items' => $updated );
+		if ( ! empty( $updated ) ) {
+			Tools_Site_Admin::maybe_auto_flush_cache();
+		}
+		return array( 'updated_count' => count( $updated ), 'items' => $updated, 'skipped' => $skipped );
 	}
 
 	/**
@@ -443,8 +506,12 @@ class Tools_WooCommerce implements Tool_Provider {
 		$orders = wc_get_orders( $query );
 		$out    = array();
 		foreach ( $orders as $order ) {
+			$order_id = (int) $order->get_id();
+			if ( ! current_user_can( 'edit_shop_order', $order_id ) && ! current_user_can( 'read_shop_order', $order_id ) ) {
+				continue;
+			}
 			$out[] = array(
-				'id'            => (int) $order->get_id(),
+				'id'            => $order_id,
 				'status'        => $order->get_status(),
 				'total'         => $order->get_total(),
 				'currency'      => $order->get_currency(),
@@ -462,9 +529,13 @@ class Tools_WooCommerce implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_get_order( $args ) {
-		$order = wc_get_order( absint( $args['order_id'] ?? 0 ) );
+		$order_id = absint( $args['order_id'] ?? 0 );
+		$order    = $order_id ? wc_get_order( $order_id ) : null;
 		if ( ! $order ) {
 			return new \WP_Error( 'not_found', __( 'Order not found.', 'praisonai-mcp' ) );
+		}
+		if ( ! current_user_can( 'edit_shop_order', $order_id ) && ! current_user_can( 'read_shop_order', $order_id ) ) {
+			return new \WP_Error( 'forbidden', __( 'You do not have permission to view this order.', 'praisonai-mcp' ) );
 		}
 		$items = array();
 		foreach ( $order->get_items() as $item ) {
@@ -492,12 +563,22 @@ class Tools_WooCommerce implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_update_order_status( $args ) {
-		$order = wc_get_order( absint( $args['order_id'] ?? 0 ) );
+		$order_id = absint( $args['order_id'] ?? 0 );
+		$order    = $order_id ? wc_get_order( $order_id ) : null;
 		if ( ! $order ) {
 			return new \WP_Error( 'not_found', __( 'Order not found.', 'praisonai-mcp' ) );
 		}
-		$status = sanitize_key( (string) ( $args['status'] ?? '' ) );
-		$note   = sanitize_text_field( (string) ( $args['note'] ?? '' ) );
+		if ( ! current_user_can( 'edit_shop_order', $order_id ) ) {
+			return new \WP_Error( 'forbidden', __( 'You do not have permission to edit this order.', 'praisonai-mcp' ) );
+		}
+
+		$allowed_statuses = array( 'pending', 'processing', 'on-hold', 'completed', 'cancelled', 'failed' );
+		$status           = sanitize_key( (string) ( $args['status'] ?? '' ) );
+		if ( ! in_array( $status, $allowed_statuses, true ) ) {
+			return new \WP_Error( 'invalid_status', __( 'Invalid WooCommerce order status.', 'praisonai-mcp' ) );
+		}
+
+		$note = sanitize_text_field( (string) ( $args['note'] ?? '' ) );
 		$order->update_status( $status, $note );
 		return array( 'order_id' => (int) $order->get_id(), 'status' => $order->get_status() );
 	}
@@ -510,8 +591,24 @@ class Tools_WooCommerce implements Tool_Provider {
 	 */
 	public function tool_refund_order( $args ) {
 		$order_id = absint( $args['order_id'] ?? 0 );
-		$amount   = (float) ( $args['amount'] ?? 0 );
-		$reason   = sanitize_text_field( (string) ( $args['reason'] ?? 'Refund via PraisonAI MCP' ) );
+		$order    = $order_id ? wc_get_order( $order_id ) : null;
+		if ( ! $order ) {
+			return new \WP_Error( 'not_found', __( 'Order not found.', 'praisonai-mcp' ) );
+		}
+		if ( ! current_user_can( 'edit_shop_order', $order_id ) ) {
+			return new \WP_Error( 'forbidden', __( 'You do not have permission to refund this order.', 'praisonai-mcp' ) );
+		}
+
+		if ( ! isset( $args['amount'] ) || ! is_numeric( $args['amount'] ) ) {
+			return new \WP_Error( 'invalid_amount', __( 'Refund amount must be a valid positive number.', 'praisonai-mcp' ) );
+		}
+		$amount    = (float) $args['amount'];
+		$remaining = (float) $order->get_remaining_refund_amount();
+		if ( ! is_finite( $amount ) || $amount <= 0 || $amount > $remaining ) {
+			return new \WP_Error( 'invalid_amount', __( 'Refund amount must be greater than zero and not exceed the remaining refundable amount.', 'praisonai-mcp' ) );
+		}
+
+		$reason = sanitize_text_field( (string) ( $args['reason'] ?? 'Refund via PraisonAI MCP' ) );
 
 		$refund = wc_create_refund(
 			array(
@@ -558,13 +655,37 @@ class Tools_WooCommerce implements Tool_Provider {
 	 * Tool: woo_create_coupon.
 	 *
 	 * @param array $args Args.
-	 * @return array
+	 * @return array|\WP_Error
 	 */
 	public function tool_create_coupon( $args ) {
+		$settings = Security::get_settings();
+		if ( ! empty( $settings['drafts_only_mode'] ) ) {
+			return new \WP_Error( 'drafts_only', __( 'Creating live WooCommerce coupons is blocked while Drafts-Only Safe Mode is active.', 'praisonai-mcp' ) );
+		}
+		if ( ! current_user_can( 'publish_shop_coupons' ) ) {
+			return new \WP_Error( 'forbidden', __( 'You do not have permission to publish coupons.', 'praisonai-mcp' ) );
+		}
+
+		$code = sanitize_text_field( trim( (string) ( $args['code'] ?? '' ) ) );
+		if ( '' === $code ) {
+			return new \WP_Error( 'invalid_code', __( 'Coupon code is required.', 'praisonai-mcp' ) );
+		}
+		$discount_type = sanitize_key( (string) ( $args['discount_type'] ?? 'percent' ) );
+		if ( ! in_array( $discount_type, array( 'percent', 'fixed_cart', 'fixed_product' ), true ) ) {
+			return new \WP_Error( 'invalid_discount_type', __( 'Invalid coupon discount type.', 'praisonai-mcp' ) );
+		}
+		if ( ! isset( $args['amount'] ) || ! is_numeric( $args['amount'] ) ) {
+			return new \WP_Error( 'invalid_amount', __( 'Coupon amount must be a valid number.', 'praisonai-mcp' ) );
+		}
+		$amount = (float) $args['amount'];
+		if ( ! is_finite( $amount ) || $amount <= 0 || ( 'percent' === $discount_type && $amount > 100 ) ) {
+			return new \WP_Error( 'invalid_amount', __( 'Coupon amount must be positive (and at most 100 for percentage discounts).', 'praisonai-mcp' ) );
+		}
+
 		$coupon = new \WC_Coupon();
-		$coupon->set_code( sanitize_text_field( (string) ( $args['code'] ?? '' ) ) );
-		$coupon->set_amount( (float) ( $args['amount'] ?? 0 ) );
-		$coupon->set_discount_type( sanitize_key( $args['discount_type'] ?? 'percent' ) );
+		$coupon->set_code( $code );
+		$coupon->set_amount( $amount );
+		$coupon->set_discount_type( $discount_type );
 		if ( ! empty( $args['usage_limit'] ) ) {
 			$coupon->set_usage_limit( absint( $args['usage_limit'] ) );
 		}

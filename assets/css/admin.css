@@ -658,10 +658,16 @@
 }
 
 .pmcp-pill--soft { background: #e0e7ff; color: #3730a3; }
-.pmcp-pill--success { background: var(--pmcp-success-bg); color: var(--pmcp-success); }
+.pmcp-pill--success,
+.pmcp-pill--approved { background: var(--pmcp-success-bg); color: var(--pmcp-success); }
 .pmcp-pill--denied,
 .pmcp-pill--blocked,
-.pmcp-pill--error { background: var(--pmcp-danger-bg); color: var(--pmcp-danger); }
+.pmcp-pill--error,
+.pmcp-pill--failed,
+.pmcp-pill--rejected { background: var(--pmcp-danger-bg); color: var(--pmcp-danger); }
+.pmcp-pill--executing { background: #dbeafe; color: #1d4ed8; }
+.pmcp-pill--expired { background: #f1f5f9; color: #475569; }
+.pmcp-pill--pending,
 .pmcp-pill--pending_approval,
 .pmcp-pill--dry_run { background: var(--pmcp-warn-bg); color: var(--pmcp-warn); }
 

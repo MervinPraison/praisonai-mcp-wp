@@ -1,11 +1,13 @@
 <?php
 /**
- * 72-Hour Undo / Rollback Snapshot Engine (inspired by Royal MCP, 100% free & built-in).
+ * 72-Hour Undo / Rollback Snapshot Engine (built-in pre-mutation state capture & recovery).
  *
  * @package PraisonAI_MCP
  */
 
 namespace PraisonAI_MCP;
+
+use PraisonAI_MCP\Tools\Tools_Site_Admin;
 
 if ( ! defined( 'ABSPATH' ) ) {
 	exit;
@@ -102,34 +104,69 @@ class Snapshots {
 	/**
 	 * List recent non-expired snapshots.
 	 *
-	 * @param int $limit Max rows.
+	 * @param int|array  $limit Max rows or args array containing 'limit'.
+	 * @param array|null $auth  Optional MCP auth context.
 	 * @return array
 	 */
-	public static function list_snapshots( $limit = 50 ) {
+	public static function list_snapshots( $limit = 50, $auth = null ) {
 		global $wpdb;
 		$table = $wpdb->prefix . 'praisonai_mcp_snapshots';
+		if ( is_array( $limit ) ) {
+			$limit = absint( $limit['limit'] ?? 50 );
+		}
 		$limit = min( 200, max( 1, (int) $limit ) );
+
+		if ( current_user_can( 'manage_options' ) ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			return (array) $wpdb->get_results(
+				$wpdb->prepare(
+					'SELECT id, snapshot_uuid, user_id, tool_name, entity_type, entity_id, restored_at, restored_by, expires_at, created_at FROM %i WHERE expires_at >= %s ORDER BY id DESC LIMIT %d',
+					$table,
+					current_time( 'mysql', true ),
+					$limit
+				),
+				ARRAY_A
+			);
+		}
+
+		$user_id = ( is_array( $auth ) && ! empty( $auth['user_id'] ) ) ? absint( $auth['user_id'] ) : get_current_user_id();
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-		return (array) $wpdb->get_results(
+		$rows = (array) $wpdb->get_results(
 			$wpdb->prepare(
-				'SELECT id, snapshot_uuid, user_id, tool_name, entity_type, entity_id, restored_at, restored_by, expires_at, created_at FROM %i WHERE expires_at >= %s ORDER BY id DESC LIMIT %d',
+				'SELECT id, snapshot_uuid, user_id, tool_name, entity_type, entity_id, restored_at, restored_by, expires_at, created_at FROM %i WHERE expires_at >= %s AND user_id = %d AND entity_type = %s ORDER BY id DESC LIMIT %d',
 				$table,
 				current_time( 'mysql', true ),
+				$user_id,
+				'post',
 				$limit
 			),
 			ARRAY_A
 		);
+
+		$filtered = array();
+		foreach ( $rows as $row ) {
+			if ( current_user_can( 'edit_post', absint( $row['entity_id'] ?? 0 ) ) ) {
+				$filtered[] = $row;
+			}
+		}
+		return $filtered;
 	}
 
 	/**
 	 * Restore a snapshot by UUID or numeric ID.
 	 *
 	 * @param string|int $identifier  Snapshot UUID or ID.
-	 * @param int        $restored_by Acting user ID.
+	 * @param int|array  $restored_by Acting user ID, or MCP $auth context array.
+	 * @param array|null $auth        Optional MCP auth context when $restored_by is a user ID.
 	 * @return array|\WP_Error
 	 */
-	public static function restore( $identifier, $restored_by = 0 ) {
+	public static function restore( $identifier, $restored_by = 0, $auth = null ) {
 		global $wpdb;
+
+		if ( is_array( $restored_by ) ) {
+			$auth        = $restored_by;
+			$restored_by = absint( $auth['user_id'] ?? 0 );
+		}
 
 		$table = $wpdb->prefix . 'praisonai_mcp_snapshots';
 		if ( is_numeric( $identifier ) ) {
@@ -174,12 +211,35 @@ class Snapshots {
 			if ( ! current_user_can( 'edit_post', $post_id ) && ! current_user_can( 'manage_options' ) ) {
 				return new \WP_Error( 'forbidden', __( 'Insufficient permissions to restore this post.', 'praisonai-mcp' ) );
 			}
+
+			$current_post = get_post( $post_id );
+			if ( $current_post ) {
+				$writable = Security::assert_drafts_only_post_writable( $current_post );
+				if ( is_wp_error( $writable ) ) {
+					return $writable;
+				}
+			}
+
+			$restored_status = sanitize_key( (string) ( $post_data['post_status'] ?? 'draft' ) );
+			if ( in_array( $restored_status, array( 'publish', 'future', 'private' ), true ) ) {
+				$settings = Security::get_settings();
+				if ( ! empty( $settings['drafts_only_mode'] ) ) {
+					return new \WP_Error( 'drafts_only', __( 'Cannot restore a snapshot to a live post status while Drafts-Only Safe Mode is active.', 'praisonai-mcp' ) );
+				}
+				$post_type   = (string) ( $post_data['post_type'] ?? ( $current_post ? $current_post->post_type : 'post' ) );
+				$pto         = get_post_type_object( $post_type );
+				$publish_cap = ( $pto && ! empty( $pto->cap->publish_posts ) ) ? $pto->cap->publish_posts : 'publish_posts';
+				if ( ! current_user_can( $publish_cap ) && ! current_user_can( 'publish_post', $post_id ) ) {
+					return new \WP_Error( 'forbidden', __( 'Insufficient permissions to restore this post to a published status.', 'praisonai-mcp' ) );
+				}
+			}
+
 			$update_args = array(
 				'ID'           => $post_id,
 				'post_title'   => $post_data['post_title'] ?? '',
 				'post_content' => $post_data['post_content'] ?? '',
 				'post_excerpt' => $post_data['post_excerpt'] ?? '',
-				'post_status'  => $post_data['post_status'] ?? 'draft',
+				'post_status'  => $restored_status,
 				'post_name'    => $post_data['post_name'] ?? '',
 			);
 			$res = wp_update_post( wp_slash( $update_args ), true );
@@ -187,20 +247,65 @@ class Snapshots {
 				return $res;
 			}
 			if ( ! empty( $state['meta'] ) && is_array( $state['meta'] ) ) {
+				$is_admin                  = current_user_can( 'manage_options' );
+				$can_edit_post             = current_user_can( 'edit_post', $post_id );
+				$allowed_protected_restore = array(
+					'_elementor_data',
+					'_aiseo_meta_title',
+					'_aiseo_meta_description',
+					'_aiseo_focus_keyword',
+					'_aiseo_canonical_url',
+					'_aiseo_robots',
+					'_yoast_wpseo_title',
+					'_yoast_wpseo_metadesc',
+					'_yoast_wpseo_focuskw',
+					'_yoast_wpseo_canonical',
+					'_yoast_wpseo_meta-robots-noindex',
+					'_seopress_titles_title',
+					'_seopress_titles_desc',
+					'_seopress_analysis_target_kw',
+					'_seopress_robots_canonical',
+					'_seopress_robots_index',
+					'_mervin_seo_canonical',
+				);
+
 				foreach ( $state['meta'] as $meta_key => $values ) {
-					if ( 0 === strpos( $meta_key, '_edit_' ) ) {
+					if ( ! is_string( $meta_key ) || '' === $meta_key ) {
 						continue;
 					}
+					if (
+						0 === strpos( $meta_key, '_edit_' )
+						|| 0 === strpos( $meta_key, '_wp_trash_' )
+						|| in_array( $meta_key, array( '_pingme', '_encloseme' ), true )
+					) {
+						continue;
+					}
+					if ( ! $is_admin && is_protected_meta( $meta_key, 'post' ) ) {
+						$is_known_tool_key = $can_edit_post && in_array( $meta_key, $allowed_protected_restore, true );
+						if ( ! $is_known_tool_key && ! current_user_can( 'edit_post_meta', $post_id, $meta_key ) ) {
+							continue;
+						}
+					}
 					if ( is_array( $values ) && count( $values ) === 1 ) {
-						update_post_meta( $post_id, $meta_key, maybe_unserialize( $values[0] ) );
+						$decoded = self::safe_maybe_unserialize( $values[0] );
+						if ( is_wp_error( $decoded ) ) {
+							continue;
+						}
+						update_post_meta( $post_id, wp_slash( $meta_key ), wp_slash( $decoded ) );
 					}
 				}
 			}
 		} elseif ( 'option' === $row['entity_type'] ) {
+			if ( is_array( $auth ) && ! in_array( 'mcp:admin', (array) ( $auth['scopes'] ?? array() ), true ) ) {
+				return new \WP_Error( 'forbidden', __( 'The mcp:admin scope is required to restore option snapshots.', 'praisonai-mcp' ) );
+			}
 			if ( ! current_user_can( 'manage_options' ) ) {
 				return new \WP_Error( 'forbidden', __( 'Administrator privileges required to restore options.', 'praisonai-mcp' ) );
 			}
-			$opt_name = (string) ( $state['option_name'] ?? $row['entity_id'] );
+			$opt_name = sanitize_key( (string) ( $state['option_name'] ?? $row['entity_id'] ) );
+			if ( '' === $opt_name || ! Tools_Site_Admin::is_allowed_option( $opt_name ) ) {
+				return new \WP_Error( 'blocked_option', __( 'Restoring this site option via snapshot is blocked.', 'praisonai-mcp' ) );
+			}
 			if ( ! empty( $state['existed'] ) ) {
 				update_option( $opt_name, $state['value'] );
 			} else {
@@ -222,11 +327,60 @@ class Snapshots {
 			array( '%d' )
 		);
 
+		Tools_Site_Admin::maybe_auto_flush_cache();
+
 		return array(
 			'restored'      => true,
 			'snapshot_uuid' => $row['snapshot_uuid'],
 			'entity_type'   => $row['entity_type'],
 			'entity_id'     => $row['entity_id'],
 		);
+	}
+
+	/**
+	 * Safely unserialize a stored post meta value only when it is actually serialized,
+	 * disabling PHP class instantiation and rejecting any __PHP_Incomplete_Class payload.
+	 *
+	 * @param mixed $value Stored meta value.
+	 * @return mixed|\WP_Error
+	 */
+	private static function safe_maybe_unserialize( $value ) {
+		if ( ! is_string( $value ) || ! is_serialized( $value ) ) {
+			return $value;
+		}
+		$trimmed = trim( $value );
+		// phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_unserialize, WordPress.PHP.NoSilencedErrors.Discouraged -- Restricted with allowed_classes => false to prevent PHP object injection.
+		$decoded = @unserialize( $trimmed, array( 'allowed_classes' => false ) );
+		if ( false === $decoded && 'b:0;' !== $trimmed ) {
+			return new \WP_Error( 'unserialize_failed', __( 'Serialized snapshot meta could not be safely decoded.', 'praisonai-mcp' ) );
+		}
+		if ( self::contains_incomplete_class( $decoded ) ) {
+			return new \WP_Error( 'incomplete_class', __( 'Serialized PHP object skipped during snapshot restore.', 'praisonai-mcp' ) );
+		}
+		return $decoded;
+	}
+
+	/**
+	 * Recursively detect __PHP_Incomplete_Class instances produced by allowed_classes => false.
+	 *
+	 * @param mixed $val   Decoded value.
+	 * @param int   $depth Current recursion depth.
+	 * @return bool
+	 */
+	private static function contains_incomplete_class( $val, $depth = 0 ) {
+		if ( $depth > 20 ) {
+			return true;
+		}
+		if ( $val instanceof \__PHP_Incomplete_Class ) {
+			return true;
+		}
+		if ( is_array( $val ) ) {
+			foreach ( $val as $item ) {
+				if ( self::contains_incomplete_class( $item, $depth + 1 ) ) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 }

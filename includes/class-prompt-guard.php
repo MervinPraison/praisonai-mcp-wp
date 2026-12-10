@@ -25,7 +25,7 @@ class Prompt_Guard {
 		'ignore_instructions' => '/ignore\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions|prompts|rules)/i',
 		'system_override'     => '/(?:^|\n)\s*(?:system|developer)\s*:\s*(?:you\s+are\s+now|override|disregard)/i',
 		'jailbreak_marker'    => '/(?:<\s*\|?\s*im_start\s*\|?\s*>|\[SYSTEM\s+OVERRIDE\]|###\s*NEW\s+SYSTEM\s+PROMPT)/i',
-		'php_code_injection'  => '/<\?(?:php|=)\s+/i',
+		'php_code_injection'  => '/<\?(?:php(?:\b|[\s(\/$;])|=)/i',
 		'exfil_instruction'   => '/(?:exfiltrate|send\s+all\s+(?:passwords|secrets|tokens|wp-config)|dump\s+wp_users)/i',
 	);
 
@@ -82,29 +82,73 @@ class Prompt_Guard {
 			return (string) $content;
 		}
 		$safe_source = preg_replace( '/[^a-zA-Z0-9_\-]/', '', (string) $source );
-		return "[UNTRUSTED_DATA source=\"{$safe_source}\"]\n" . (string) $content . "\n[/UNTRUSTED_DATA]";
+		if ( ! is_string( $safe_source ) || '' === $safe_source ) {
+			$safe_source = 'external_user_content';
+		}
+
+		// Neutralize delimiter breakout attempts inside untrusted content.
+		$body = (string) $content;
+		$san  = preg_replace( '/\[(\/?)UNTRUSTED_DATA\b/i', '[$1UNTRUSTED_DATA_ESCAPED', $body );
+		if ( is_string( $san ) ) {
+			$body = $san;
+		} else {
+			$body = str_ireplace(
+				array( '[/UNTRUSTED_DATA]', '[UNTRUSTED_DATA' ),
+				array( '[/UNTRUSTED_DATA_ESCAPED]', '[UNTRUSTED_DATA_ESCAPED' ),
+				$body
+			);
+		}
+
+		return "[UNTRUSTED_DATA source=\"{$safe_source}\"]\n" . $body . "\n[/UNTRUSTED_DATA]";
 	}
 
 	/**
-	 * Recursively scan string values in an argument tree.
+	 * Recursively scan string keys and values in an argument tree.
 	 *
 	 * @param mixed  $value    Value to scan.
 	 * @param string $path     Dot-path for diagnostics.
 	 * @param array  $findings Findings accumulator (passed by reference).
+	 * @param int    $depth    Current recursion depth.
 	 */
-	private static function scan_recursive( $value, $path, &$findings ) {
+	private static function scan_recursive( $value, $path, &$findings, $depth = 0 ) {
+		if ( $depth > 16 ) {
+			return;
+		}
 		if ( is_array( $value ) ) {
 			foreach ( $value as $k => $v ) {
 				$next_path = '' === $path ? (string) $k : $path . '.' . $k;
-				self::scan_recursive( $v, $next_path, $findings );
+				if ( is_string( $k ) && '' !== $k ) {
+					self::scan_string( $k, $next_path . ' (key)', $findings );
+				}
+				self::scan_recursive( $v, $next_path, $findings, $depth + 1 );
 			}
+			return;
+		}
+		if ( is_object( $value ) ) {
+			self::scan_recursive( get_object_vars( $value ), $path, $findings, $depth + 1 );
 			return;
 		}
 		if ( ! is_string( $value ) || '' === $value ) {
 			return;
 		}
+		self::scan_string( $value, $path, $findings );
+	}
+
+	/**
+	 * Match a single string against prompt injection patterns after stripping invisible Unicode format chars.
+	 *
+	 * @param string $value    String to inspect.
+	 * @param string $path     Diagnostic path.
+	 * @param array  $findings Findings accumulator (passed by reference).
+	 */
+	private static function scan_string( $value, $path, &$findings ) {
+		$normalized = preg_replace( '/[\p{Cf}\x{200B}-\x{200F}\x{202A}-\x{202E}\x{2060}-\x{206F}\x{FEFF}\x{00AD}]+/u', '', $value );
+		if ( ! is_string( $normalized ) ) {
+			$normalized = $value;
+		}
+
 		foreach ( self::$patterns as $rule => $regex ) {
-			if ( preg_match( $regex, $value ) ) {
+			if ( preg_match( $regex, $normalized ) ) {
 				$findings[] = array(
 					'rule' => $rule,
 					'path' => $path,

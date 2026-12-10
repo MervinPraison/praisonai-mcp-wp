@@ -98,9 +98,35 @@ class RBAC {
 		}
 
 		// 5. Role-based MCP tool policy check.
+		if ( ! self::user_role_allows_tool( $user, $name ) ) {
+			return new \WP_Error(
+				'praisonai_mcp_role_denied',
+				__( 'Access denied: your WordPress role is not permitted to invoke this MCP tool.', 'praisonai-mcp' )
+			);
+		}
+
+		return true;
+	}
+
+	/**
+	 * Check whether a WordPress user's role policy allows a specific tool name.
+	 *
+	 * @param \WP_User|int $user      WordPress user object or ID.
+	 * @param string       $tool_name Tool name.
+	 * @return bool
+	 */
+	public static function user_role_allows_tool( $user, $tool_name ) {
+		if ( is_numeric( $user ) ) {
+			$user = get_user_by( 'id', (int) $user );
+		}
+		if ( ! $user ) {
+			return false;
+		}
+
+		$policy        = self::get_policy();
 		$roles         = (array) $user->roles;
 		$role_policies = (array) ( $policy['role_policies'] ?? array() );
-		$role_allowed  = false;
+		$name          = (string) $tool_name;
 
 		foreach ( $roles as $role ) {
 			if ( ! isset( $role_policies[ $role ] ) ) {
@@ -111,27 +137,17 @@ class RBAC {
 			$list = (array) ( $rp['tools'] ?? array() );
 
 			if ( 'all' === $mode ) {
-				$role_allowed = true;
-				break;
+				return true;
 			}
 			if ( 'allowlist' === $mode && in_array( $name, $list, true ) ) {
-				$role_allowed = true;
-				break;
+				return true;
 			}
 			if ( 'denylist' === $mode && ! in_array( $name, $list, true ) ) {
-				$role_allowed = true;
-				break;
+				return true;
 			}
 		}
 
-		if ( ! $role_allowed ) {
-			return new \WP_Error(
-				'praisonai_mcp_role_denied',
-				__( 'Access denied: your WordPress role is not permitted to invoke this MCP tool.', 'praisonai-mcp' )
-			);
-		}
-
-		return true;
+		return false;
 	}
 
 	/**
@@ -144,6 +160,9 @@ class RBAC {
 		$settings = Security::get_settings();
 		if ( empty( $settings['hitl_enabled'] ) ) {
 			return false;
+		}
+		if ( ! empty( $tool['require_hitl'] ) ) {
+			return true;
 		}
 		$policy     = self::get_policy();
 		$hitl_tools = (array) ( $policy['hitl_tools'] ?? array() );

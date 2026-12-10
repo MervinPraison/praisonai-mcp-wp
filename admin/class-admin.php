@@ -58,14 +58,33 @@ class Admin {
 			65
 		);
 
-		add_submenu_page(
-			null,
-			__( 'Authorize AI Agent — PraisonAI MCP', 'praisonai-mcp' ),
+		$consent_hook = add_submenu_page(
+			'',
+			__( 'Authorize AI Agent', 'praisonai-mcp' ),
 			__( 'Authorize AI Agent', 'praisonai-mcp' ),
 			'read',
 			'praisonai-mcp-oauth-consent',
 			array( $this, 'render_oauth_consent' )
 		);
+
+		if ( $consent_hook ) {
+			add_action( "load-{$consent_hook}", array( $this, 'prepare_oauth_consent' ) );
+		}
+	}
+
+	/**
+	 * Prepare OAuth 2.1 consent page title and clickjacking/no-store headers before HTML output begins.
+	 */
+	public function prepare_oauth_consent() {
+		global $title;
+		// phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- Required for hidden submenu pages registered with empty parent slug to avoid null $title deprecation in WP core.
+		$title = __( 'Authorize AI Agent — PraisonAI MCP', 'praisonai-mcp' );
+
+		if ( ! headers_sent() ) {
+			header( 'X-Frame-Options: DENY', true );
+			header( "Content-Security-Policy: frame-ancestors 'none'", true );
+			header( 'Cache-Control: no-store, no-cache, must-revalidate, max-age=0', true );
+		}
 	}
 
 	/**
@@ -74,7 +93,9 @@ class Admin {
 	 * @param string $hook Current admin page hook.
 	 */
 	public function enqueue_assets( $hook ) {
-		if ( false === strpos( (string) $hook, 'praisonai-mcp' ) ) {
+		$is_dashboard = ( 'toplevel_page_praisonai-mcp' === $hook );
+		$is_consent   = ( 'admin_page_praisonai-mcp-oauth-consent' === $hook );
+		if ( ! $is_dashboard && ! $is_consent ) {
 			return;
 		}
 
@@ -84,6 +105,11 @@ class Admin {
 			array(),
 			PRAISONAI_MCP_VERSION
 		);
+
+		// Never expose admin JS, tool inventory, or nonces on the consent screen or to non-administrators.
+		if ( ! $is_dashboard || ! current_user_can( 'manage_options' ) ) {
+			return;
+		}
 
 		wp_enqueue_script(
 			'praisonai-mcp-admin',
@@ -211,13 +237,21 @@ class Admin {
 			wp_die( esc_html__( 'Please sign in first.', 'praisonai-mcp' ), 401 );
 		}
 
-		header( 'X-Frame-Options: DENY' );
-		header( "Content-Security-Policy: frame-ancestors 'none'" );
+		if ( ! current_user_can( 'read' ) || ( is_multisite() && ! is_user_member_of_blog() && ! is_super_admin() ) ) {
+			wp_die( esc_html__( 'You do not have permission to authorize AI agents on this site.', 'praisonai-mcp' ), 403 );
+		}
+
+		$settings = Security::get_settings();
+		if ( empty( $settings['enabled'] ) || empty( $settings['oauth_enabled'] ) ) {
+			wp_die( esc_html__( 'OAuth 2.1 authorization is currently disabled on this site.', 'praisonai-mcp' ), 403 );
+		}
 
 		// phpcs:disable WordPress.Security.NonceVerification.Recommended -- OAuth 2.1 GET authorization request parameters from external clients; POST consent submission verifies check_admin_referer().
-		$params = array(
+		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Strictly validated by OAuth_Server::sanitize_redirect_uri().
+		$raw_redirect_uri = (string) wp_unslash( $_GET['redirect_uri'] ?? '' );
+		$params           = array(
 			'client_id'             => sanitize_text_field( wp_unslash( $_GET['client_id'] ?? '' ) ),
-			'redirect_uri'          => esc_url_raw( wp_unslash( $_GET['redirect_uri'] ?? '' ) ),
+			'redirect_uri'          => OAuth_Server::sanitize_redirect_uri( $raw_redirect_uri ),
 			'response_type'         => sanitize_text_field( wp_unslash( $_GET['response_type'] ?? 'code' ) ),
 			'scope'                 => sanitize_text_field( wp_unslash( $_GET['scope'] ?? 'mcp:read mcp:write' ) ),
 			'state'                 => sanitize_text_field( wp_unslash( $_GET['state'] ?? '' ) ),
@@ -226,6 +260,23 @@ class Admin {
 			'resource'              => esc_url_raw( wp_unslash( $_GET['resource'] ?? rest_url( PRAISONAI_MCP_REST_NAMESPACE . '/mcp' ) ) ),
 		);
 		// phpcs:enable WordPress.Security.NonceVerification.Recommended
+
+		// Gate new CIMD client_id URL fetches strictly to site administrators (never persist to DB on GET).
+		if ( 0 === strpos( $params['client_id'], 'https://' ) && ! current_user_can( 'manage_options' ) ) {
+			global $wpdb;
+			$clients_table = $wpdb->prefix . 'praisonai_mcp_oauth_clients';
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			$existing_client = $wpdb->get_var(
+				$wpdb->prepare(
+					'SELECT id FROM %i WHERE client_id = %s AND is_active = 1 LIMIT 1',
+					$clients_table,
+					$params['client_id']
+				)
+			);
+			if ( empty( $existing_client ) ) {
+				wp_die( esc_html__( 'Only site administrators can connect new OAuth clients via Client ID Metadata Documents (CIMD).', 'praisonai-mcp' ), 403 );
+			}
+		}
 
 		$client = OAuth_Server::validate_authorize_params( $params );
 		if ( is_wp_error( $client ) ) {
@@ -317,19 +368,27 @@ class Admin {
 			'delete_data_on_uninstall',
 		);
 
-		$new = $defaults;
+		$new = wp_parse_args( Security::get_settings(), $defaults );
 		foreach ( $bools as $key ) {
 			$new[ $key ] = ! empty( $_POST[ $key ] );
 		}
 
-		$new['rate_limit_rpm']              = max( 1, min( 10000, absint( $_POST['rate_limit_rpm'] ?? 60 ) ) );
-		$new['brute_force_max_attempts']    = max( 3, min( 100, absint( $_POST['brute_force_max_attempts'] ?? 10 ) ) );
-		$new['brute_force_lockout_minutes'] = max( 1, min( 1440, absint( $_POST['brute_force_lockout_minutes'] ?? 15 ) ) );
-		$new['max_request_bytes']           = max( 16384, min( 5242880, absint( $_POST['max_request_bytes'] ?? 524288 ) ) );
-		$new['access_token_ttl']            = max( 300, min( 86400, absint( $_POST['access_token_ttl'] ?? 3600 ) ) );
-		$new['hitl_expiry_hours']           = max( 1, min( 168, absint( $_POST['hitl_expiry_hours'] ?? 24 ) ) );
-		$new['snapshot_retention_hours']    = max( 1, min( 720, absint( $_POST['snapshot_retention_hours'] ?? 72 ) ) );
-		$new['audit_retention_days']        = max( 1, min( 365, absint( $_POST['audit_retention_days'] ?? 30 ) ) );
+		$new['rate_limit_rpm']              = max( 1, min( 10000, absint( $_POST['rate_limit_rpm'] ?? ( $new['rate_limit_rpm'] ?? 60 ) ) ) );
+		$new['brute_force_max_attempts']    = max( 3, min( 100, absint( $_POST['brute_force_max_attempts'] ?? ( $new['brute_force_max_attempts'] ?? 10 ) ) ) );
+		$new['brute_force_lockout_minutes'] = max( 1, min( 1440, absint( $_POST['brute_force_lockout_minutes'] ?? ( $new['brute_force_lockout_minutes'] ?? 15 ) ) ) );
+		$new['max_request_bytes']           = max( 16384, min( 5242880, absint( $_POST['max_request_bytes'] ?? ( $new['max_request_bytes'] ?? 524288 ) ) ) );
+		if ( isset( $_POST['access_token_ttl'] ) ) {
+			$new['access_token_ttl'] = max( 300, min( 86400, absint( $_POST['access_token_ttl'] ) ) );
+		}
+		if ( isset( $_POST['refresh_token_ttl'] ) ) {
+			$new['refresh_token_ttl'] = max( 3600, min( 31536000, absint( $_POST['refresh_token_ttl'] ) ) );
+		}
+		if ( isset( $_POST['rate_limit_burst'] ) ) {
+			$new['rate_limit_burst'] = max( 1, min( 1000, absint( $_POST['rate_limit_burst'] ) ) );
+		}
+		$new['hitl_expiry_hours']        = max( 1, min( 168, absint( $_POST['hitl_expiry_hours'] ?? ( $new['hitl_expiry_hours'] ?? 24 ) ) ) );
+		$new['snapshot_retention_hours'] = max( 1, min( 720, absint( $_POST['snapshot_retention_hours'] ?? ( $new['snapshot_retention_hours'] ?? 72 ) ) ) );
+		$new['audit_retention_days']     = max( 1, min( 365, absint( $_POST['audit_retention_days'] ?? ( $new['audit_retention_days'] ?? 30 ) ) ) );
 
 		$guard_mode               = sanitize_key( wp_unslash( $_POST['prompt_guard_mode'] ?? 'block' ) );
 		$new['prompt_guard_mode'] = in_array( $guard_mode, array( 'block', 'warn', 'off' ), true ) ? $guard_mode : 'block';
@@ -358,6 +417,7 @@ class Admin {
 		}
 		check_admin_referer( 'praisonai_mcp_save_rbac_action', 'praisonai_mcp_rbac_nonce' );
 
+		$removed_tools = array( 'toggle_plugin', 'update_user_role', 'delete_user', 'flush_rewrite_rules' );
 		$existing      = RBAC::get_policy();
 		$all_tools     = array_keys( Plugin::instance()->mcp_server()->get_all_tools() );
 		$enabled_tools = isset( $_POST['enabled_tools'] ) && is_array( $_POST['enabled_tools'] )
@@ -367,12 +427,45 @@ class Admin {
 			? array_map( 'sanitize_text_field', wp_unslash( $_POST['hitl_tools'] ) )
 			: array();
 
-		$existing['disabled_tools'] = array_values( array_diff( $all_tools, $enabled_tools ) );
-		$existing['hitl_tools']     = array_values( array_intersect( $all_tools, $hitl_tools ) );
+		// Preserve persisted tool entries for modules not currently loaded (e.g. WooCommerce when inactive).
+		$preserved_disabled = array_diff(
+			(array) ( $existing['disabled_tools'] ?? array() ),
+			$all_tools,
+			$removed_tools
+		);
+		$preserved_hitl     = array_diff(
+			(array) ( $existing['hitl_tools'] ?? array() ),
+			$all_tools,
+			$removed_tools
+		);
 
+		$existing['disabled_tools'] = array_values(
+			array_unique(
+				array_merge(
+					array_diff( $all_tools, $enabled_tools ),
+					$preserved_disabled
+				)
+			)
+		);
+		$existing['hitl_tools']     = array_values(
+			array_unique(
+				array_merge(
+					array_intersect( $all_tools, $hitl_tools ),
+					$preserved_hitl
+				)
+			)
+		);
+
+		$valid_roles = array_keys( wp_roles()->roles );
 		if ( isset( $_POST['role_modes'] ) && is_array( $_POST['role_modes'] ) ) {
-			$posted_modes = array_map( 'sanitize_key', wp_unslash( $_POST['role_modes'] ) );
-			foreach ( $posted_modes as $role => $mode ) {
+			// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Keys and values are strictly sanitized below against wp_roles()->roles.
+			$raw_modes = wp_unslash( $_POST['role_modes'] );
+			foreach ( $raw_modes as $raw_role => $raw_mode ) {
+				$role = sanitize_key( (string) $raw_role );
+				$mode = sanitize_key( (string) $raw_mode );
+				if ( ! in_array( $role, $valid_roles, true ) ) {
+					continue;
+				}
 				if ( ! in_array( $mode, array( 'all', 'allowlist', 'denylist' ), true ) ) {
 					continue;
 				}
@@ -411,7 +504,7 @@ class Admin {
 			$safe_row = array();
 			foreach ( $cols as $col ) {
 				$val = (string) ( $row[ $col ] ?? '' );
-				if ( '' !== $val && in_array( $val[0], array( '=', '+', '-', '@' ), true ) ) {
+				if ( '' !== $val && 1 === preg_match( '/^[\x00-\x20]*[=+\-@\t\r]/', $val ) ) {
 					$val = "'" . $val;
 				}
 				$safe_row[] = '"' . str_replace( '"', '""', $val ) . '"';
@@ -480,6 +573,10 @@ class Admin {
 		$uuid     = sanitize_text_field( wp_unslash( $_POST['approval_id'] ?? '' ) );
 		$decision = sanitize_key( wp_unslash( $_POST['decision'] ?? '' ) );
 		$note     = sanitize_text_field( wp_unslash( $_POST['note'] ?? '' ) );
+
+		if ( ! in_array( $decision, array( 'approve', 'reject' ), true ) ) {
+			wp_send_json_error( array( 'message' => __( 'Invalid approval decision.', 'praisonai-mcp' ) ), 400 );
+		}
 
 		$res = ( 'approve' === $decision )
 			? Approvals::approve_and_execute( $uuid, get_current_user_id(), $note )

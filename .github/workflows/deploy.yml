@@ -1,97 +1,195 @@
-# WordPress.org SVN Deployment for PraisonAI MCP Server
-# Mirrors ~/seo-wordpress/.github/workflows/deploy.yml
-#
-# Runs automatically when:
-#   1. Manually triggered via workflow_dispatch (with optional dry_run), OR
-#   2. A new version tag matching v*.*.* is pushed (e.g. git tag v1.0.0 && git push origin v1.0.0)
-
-name: Deploy to WordPress.org
+name: Deploy to WordPress.org & GitHub Release
 
 on:
-  workflow_dispatch:
-    inputs:
-      dry_run:
-        description: 'Dry run (do not commit to SVN)'
-        required: false
-        default: false
-        type: boolean
   push:
     tags:
       - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry run (validate & build preview only; skip SVN commit & GitHub Release)'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wporg-svn-${{ github.repository }}
+  cancel-in-progress: false
 
 jobs:
-  test:
-    name: PHP Lint & Automated Tests
+  preflight:
+    name: Pre-Flight Validation
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      main_file: ${{ steps.meta.outputs.main_file }}
+      assets_dir: ${{ steps.meta.outputs.assets_dir }}
     steps:
       - uses: actions/checkout@v4
+
       - uses: shivammathur/setup-php@v2
         with:
           php-version: '8.3'
-      - name: Lint PHP files
-        run: find . -name '*.php' -not -path './vendor/*' -not -path './dist/*' -print0 | xargs -0 -n1 php -l
-      - name: Run PraisonAI MCP test suite
+          coverage: none
+
+      - name: PHP syntax lint
+        run: |
+          set -euo pipefail
+          while IFS= read -r -d '' f; do
+            php -l "$f" >/dev/null
+          done < <(find . -name '*.php' -not -path './.git/*' -not -path './vendor/*' -not -path './node_modules/*' -not -path './dist/*' -not -path './build/*' -print0)
+
+      - name: Run PraisonAI MCP unit test suite
         run: php tests/run-tests.php
 
-  deploy:
-    name: Deploy to WordPress.org SVN
-    needs: test
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Get version from plugin file
-        id: plugin_version
+      - name: Fail-fast version, constant, tag, changelog & assets check (no mutation)
+        id: meta
         run: |
-          VERSION=$(grep -m1 "Version:" praisonai-mcp.php | sed 's/.*Version:[[:space:]]*//' | tr -d '[:space:]')
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "Plugin version: $VERSION"
-
-      - name: Verify readme.txt Stable tag matches plugin version (no CI mutation)
-        run: |
-          VERSION="${{ steps.plugin_version.outputs.version }}"
+          set -euo pipefail
+          MAIN="praisonai-mcp.php"
+          VER="$(grep -m1 -E '^[[:space:]]*\*?[[:space:]]*Version:' "$MAIN" | sed -E 's/.*Version:[[:space:]]*([0-9]+\.[0-9]+\.[0-9]+).*/\1/' | tr -d '\r')"
+          CONST_VER="$(grep -m1 -E "define\([[:space:]]*'PRAISONAI_MCP_VERSION'" "$MAIN" | sed -E "s/.*define\([[:space:]]*'PRAISONAI_MCP_VERSION'[[:space:]]*,[[:space:]]*'([^']+)'.*/\1/" | tr -d '\r')"
           STABLE="$(grep -m1 -E '^Stable tag:' readme.txt | sed -E 's/^Stable tag:[[:space:]]*//' | tr -d '\r')"
-          if [ "$STABLE" != "$VERSION" ]; then
-            echo "Error: readme.txt Stable tag ($STABLE) != praisonai-mcp.php Version ($VERSION)"
+          if [[ ! "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Version '$VER' must be strict 3-segment semver (X.Y.Z)."
             exit 1
           fi
-          echo "Verified readme.txt Stable tag matches plugin version: $VERSION"
+          if [[ "$VER" != "$CONST_VER" ]]; then
+            echo "::error::Mismatch: $MAIN Version ($VER) != PRAISONAI_MCP_VERSION ($CONST_VER)."
+            exit 1
+          fi
+          if [[ "$VER" != "$STABLE" ]]; then
+            echo "::error::Mismatch: $MAIN ($VER) != readme.txt Stable tag ($STABLE). Commit alignment before tagging."
+            exit 1
+          fi
+          CL_COUNT="$(grep -ciE '^==[[:space:]]*Changelog[[:space:]]*==' readme.txt || true)"
+          if [[ "$CL_COUNT" -ne 1 ]]; then
+            echo "::error::Expected exactly 1 '== Changelog ==' heading in readme.txt, found $CL_COUNT."
+            exit 1
+          fi
+          if ! grep -qE "^=[[:space:]]*${VER}[[:space:]]*=" readme.txt; then
+            echo "::error::Missing '= ${VER} =' entry in readme.txt changelog."
+            exit 1
+          fi
+          if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            TAG_VER="${GITHUB_REF_NAME#v}"
+            if [[ "$TAG_VER" != "$VER" ]]; then
+              echo "::error::Git tag ($TAG_VER) != plugin version ($VER)."
+              exit 1
+            fi
+          fi
 
-      - name: Verify tag matches plugin version
-        if: startsWith(github.ref, 'refs/tags/')
+          DETECTED_ASSETS_DIR=""
+          for CANDIDATE in .wordpress-org assets-wporg; do
+            if [[ -d "$CANDIDATE" ]]; then
+              IMG_COUNT="$(find "$CANDIDATE" -maxdepth 1 -type f \( -name '*.png' -o -name '*.jpg' -o -name '*.svg' \) | wc -l | tr -d ' ')"
+              if [[ "$IMG_COUNT" -eq 0 ]]; then
+                echo "::error::${CANDIDATE}/ exists with 0 image files — aborting to prevent wiping live SVN assets."
+                exit 1
+              fi
+              if [[ -z "$DETECTED_ASSETS_DIR" ]]; then
+                DETECTED_ASSETS_DIR="$CANDIDATE"
+              fi
+            fi
+          done
+
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "main_file=$MAIN" >> "$GITHUB_OUTPUT"
+          echo "assets_dir=$DETECTED_ASSETS_DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Stage clean .distignore build & run PCP
         run: |
-          TAG_VERSION="${GITHUB_REF#refs/tags/v}"
-          PLUGIN_VERSION="${{ steps.plugin_version.outputs.version }}"
-          if [ "$TAG_VERSION" != "$PLUGIN_VERSION" ]; then
-            echo "Error: Tag version ($TAG_VERSION) does not match plugin version ($PLUGIN_VERSION)"
-            exit 1
-          fi
+          set -euo pipefail
+          mkdir -p "./build/praisonai-mcp"
+          rsync -rc --exclude-from=.distignore ./ "./build/praisonai-mcp/"
 
-      - name: Check WordPress.org SVN credentials
+      - name: WordPress Plugin Check (staged build)
+        uses: WordPress/plugin-check-action@v1
+        with:
+          build-dir: ./build/praisonai-mcp
+          strict: 'false'
+
+  deploy:
+    name: Deploy to WordPress.org & Publish Release
+    needs: preflight
+    runs-on: ubuntu-latest
+    environment: wporg-production
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check SVN credentials presence
         id: svn_check
         env:
           SVN_USER: ${{ secrets.SVN_USERNAME }}
           SVN_PASS: ${{ secrets.SVN_PASSWORD }}
         run: |
-          if [ -n "$SVN_USER" ] && [ -n "$SVN_PASS" ]; then
+          if [[ -n "$SVN_USER" && -n "$SVN_PASS" ]]; then
             echo "configured=true" >> "$GITHUB_OUTPUT"
           else
             echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "SVN_USERNAME / SVN_PASSWORD secrets not yet configured — skipping SVN deploy until WordPress.org approves plugin."
+            echo "::warning::SVN_USERNAME/SVN_PASSWORD not configured in wporg-production environment — skipping WordPress.org SVN push."
           fi
 
-      - name: WordPress Plugin Deploy
-        if: ${{ !inputs.dry_run && steps.svn_check.outputs.configured == 'true' }}
+      - name: Dry-run staged package preview
+        if: github.event_name == 'workflow_dispatch' && inputs.dry_run
+        run: |
+          mkdir -p /tmp/dry-run-stage
+          rsync -rc --exclude-from=.distignore ./ /tmp/dry-run-stage/
+          find /tmp/dry-run-stage -type f | sort
+
+      - name: Deploy to WordPress.org SVN (without assets dir)
+        id: wporg
+        if: (github.event_name == 'push' || !inputs.dry_run) && steps.svn_check.outputs.configured == 'true' && needs.preflight.outputs.assets_dir == ''
         uses: 10up/action-wordpress-plugin-deploy@stable
+        with:
+          generate-zip: true
         env:
           SVN_USERNAME: ${{ secrets.SVN_USERNAME }}
           SVN_PASSWORD: ${{ secrets.SVN_PASSWORD }}
           SLUG: praisonai-mcp
-          VERSION: ${{ steps.plugin_version.outputs.version }}
-          ASSETS_DIR: assets-wporg
+          VERSION: ${{ needs.preflight.outputs.version }}
 
-      - name: Dry run summary
-        if: ${{ inputs.dry_run }}
+      - name: Deploy to WordPress.org SVN (with verified storefront assets)
+        id: wporg_assets
+        if: (github.event_name == 'push' || !inputs.dry_run) && steps.svn_check.outputs.configured == 'true' && needs.preflight.outputs.assets_dir != ''
+        uses: 10up/action-wordpress-plugin-deploy@stable
+        with:
+          generate-zip: true
+        env:
+          SVN_USERNAME: ${{ secrets.SVN_USERNAME }}
+          SVN_PASSWORD: ${{ secrets.SVN_PASSWORD }}
+          SLUG: praisonai-mcp
+          VERSION: ${{ needs.preflight.outputs.version }}
+          ASSETS_DIR: ${{ needs.preflight.outputs.assets_dir }}
+
+      - name: Resolve generated ZIP path
+        id: zip
         run: |
-          echo "Dry run — would deploy praisonai-mcp version ${{ steps.plugin_version.outputs.version }} honoring .distignore"
+          ZIP_PATH="${{ steps.wporg.outputs.zip-path || steps.wporg_assets.outputs.zip-path }}"
+          echo "path=$ZIP_PATH" >> "$GITHUB_OUTPUT"
+
+      - name: Upload ZIP artifact
+        if: steps.zip.outputs.path != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: praisonai-mcp-${{ needs.preflight.outputs.version }}
+          path: ${{ steps.zip.outputs.path }}
+
+      - name: Publish GitHub Release with byte-identical ZIP
+        if: github.event_name == 'push' && steps.zip.outputs.path != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          ZIP_PATH: ${{ steps.zip.outputs.path }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ZIP_PATH" --clobber
+          else
+            gh release create "$TAG" "$ZIP_PATH" --title "PraisonAI MCP $TAG" --generate-notes --latest
+          fi

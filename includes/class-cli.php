@@ -58,10 +58,42 @@ class CLI {
 
 		$server     = Plugin::instance()->mcp_server();
 		$session_id = Security::generate_uuid();
+		$settings   = Security::get_settings();
+		$max_bytes  = max( 1024, (int) ( $settings['max_request_bytes'] ?? 524288 ) );
 
-		// Read line-delimited JSON-RPC 2.0 frames from STDIN.
-		while ( false !== ( $line = fgets( STDIN ) ) ) {
-			$line = trim( $line );
+		// Read bounded line-delimited JSON-RPC 2.0 frames from STDIN.
+		while ( true ) {
+			$chunk = fgets( STDIN, $max_bytes + 2 );
+			if ( false === $chunk ) {
+				break;
+			}
+			$has_newline = ( '' !== $chunk && "\n" === substr( $chunk, -1 ) );
+			$line_raw    = rtrim( $chunk, "\r\n" );
+			if ( strlen( $line_raw ) > $max_bytes || ( ! $has_newline && ! feof( STDIN ) ) ) {
+				if ( ! $has_newline ) {
+					while ( ! feof( STDIN ) ) {
+						$discard = fgets( STDIN, 8192 );
+						if ( false === $discard || ( '' !== $discard && "\n" === substr( $discard, -1 ) ) ) {
+							break;
+						}
+					}
+				}
+				// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite -- Streaming JSON-RPC 2.0 error frame to STDOUT for MCP STDIO transport.
+				fwrite(
+					STDOUT,
+					wp_json_encode(
+						array(
+							'jsonrpc' => '2.0',
+							'id'      => null,
+							'error'   => array( 'code' => -32600, 'message' => 'Request exceeds maximum allowed size.' ),
+						)
+					) . "\n"
+				);
+				fflush( STDOUT );
+				continue;
+			}
+
+			$line = trim( $line_raw );
 			if ( '' === $line ) {
 				continue;
 			}

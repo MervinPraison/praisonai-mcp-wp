@@ -1,30 +1,75 @@
-.git
-.gitignore
-.gitattributes
-.distignore
-.github
-.gitlab-ci.yml
-.vscode
-.idea
+# Portable .distignore (verified identical in wp-cli/dist-archive-command AND 10up rsync --exclude-from)
+# Rules: NO '!' negation, NO inline comments, NO trailing '/*', NO '**' globstar.
+
+# VCS & CI
+/.git
+/.github
+/.gitignore
+/.gitattributes
+/.distignore
+/.travis.yml
+/.gitlab-ci.yml
+
+# AI / IDE / OS
+/.vscode
+/.idea
+/.claude
+/.cursor
 .DS_Store
-.env
-README.md
-AGENTS.md
-PUBLISHING.md
-setup.md
-check.md
-composer.json
-composer.lock
-package.json
-package-lock.json
-release.sh
-build-zip.sh
+Thumbs.db
+
+# Env & Secrets
+/.env
+/.env.example
+/.env.local
+/.svn-deploy
+
+# Docs & Markdown (readme.txt is preserved)
+/README.md
+/AGENTS.md
+/PUBLISHING.md
+/CHANGELOG.md
+/CONTRIBUTING.md
+/SECURITY.md
+/WORDPRESS-ORG-CHECKLIST.md
+/check.md
+/setup.md
+/docs
+/mkdocs.yml
+/aiui.yaml
+/aiui.template.yaml
+
+# WP.org Storefront Assets (deployed to SVN /assets, never inside plugin trunk/)
+/.wordpress-org
+/assets-wporg
+
+# Packaging, Scripts & Tests
+/tests
+/scripts
+/dist
+/build
+/release.sh
+/build-zip.sh
+/deploy.sh
+/publish.sh
 *.sh
-tests
-dist
 *.zip
-docs
-mkdocs.yml
-node_modules
-vendor
-assets-wporg
+*.log
+*.bak
+*.tmp
+
+# Dev Tooling & Dependencies
+/node_modules
+/vendor
+/composer.json
+/composer.lock
+/package.json
+/package-lock.json
+/gulpfile.js
+/phpcs.xml
+/phpcs.xml.dist
+/phpstan.neon
+/phpstan.neon.dist
+/phpunit.xml
+/phpunit.xml.dist
+/playwright.config.js

@@ -18,6 +18,52 @@ if ( ! defined( 'ABSPATH' ) ) {
 class Security {
 
 	/**
+	 * Whether CORS/security REST hooks have been registered.
+	 *
+	 * @var bool
+	 */
+	private static $hooks_initialized = false;
+
+	/**
+	 * Register REST CORS hardening hooks (idempotent).
+	 */
+	public static function init() {
+		if ( self::$hooks_initialized ) {
+			return;
+		}
+		self::$hooks_initialized = true;
+
+		add_filter( 'rest_pre_serve_request', array( __CLASS__, 'enforce_strict_cors_headers' ), 15, 4 );
+		add_filter( 'rest_allowed_cors_headers', array( __CLASS__, 'filter_allowed_cors_headers' ) );
+		add_filter( 'rest_exposed_cors_headers', array( __CLASS__, 'filter_exposed_cors_headers' ) );
+	}
+
+	/**
+	 * Enforce Drafts-Only Safe Mode on post write operations.
+	 *
+	 * @param mixed $post Post object to check.
+	 * @return true|\WP_Error
+	 */
+	public static function assert_drafts_only_post_writable( $post ) {
+		$settings = self::get_settings();
+		if ( empty( $settings['drafts_only_mode'] ) ) {
+			return true;
+		}
+
+		$is_valid_post = ( $post instanceof \WP_Post )
+			|| ( ! class_exists( '\WP_Post', false ) && is_object( $post ) && isset( $post->post_status ) );
+
+		if ( $is_valid_post && in_array( (string) $post->post_status, array( 'draft', 'pending', 'auto-draft' ), true ) ) {
+			return true;
+		}
+
+		return new \WP_Error(
+			'drafts_only_mode',
+			__( 'Drafts-Only Safe Mode is enabled. Editing published or non-draft content is blocked.', 'praisonai-mcp' )
+		);
+	}
+
+	/**
 	 * Retrieve plugin settings merged with defaults.
 	 *
 	 * @return array
@@ -77,7 +123,13 @@ class Security {
 			return $stored;
 		}
 		$generated = bin2hex( random_bytes( 32 ) );
-		update_option( 'praisonai_mcp_signing_key', $generated, false );
+		if ( ! add_option( 'praisonai_mcp_signing_key', $generated, '', false ) ) {
+			$existing = get_option( 'praisonai_mcp_signing_key', '' );
+			if ( is_string( $existing ) && strlen( $existing ) >= 32 ) {
+				return $existing;
+			}
+			update_option( 'praisonai_mcp_signing_key', $generated, false );
+		}
 		return $generated;
 	}
 
@@ -123,13 +175,13 @@ class Security {
 	 * @return int Current failure count.
 	 */
 	public static function record_auth_failure( $ip = null ) {
-		$settings    = self::get_settings();
-		$max         = max( 3, (int) ( $settings['brute_force_max_attempts'] ?? 10 ) );
-		$lock_mins   = max( 1, (int) ( $settings['brute_force_lockout_minutes'] ?? 15 ) );
-		$ip          = $ip ? $ip : self::get_client_ip();
-		$count_key   = 'praisonai_mcp_bf_cnt_' . md5( $ip );
-		$lock_key    = 'praisonai_mcp_bf_lock_' . md5( $ip );
-		$failures    = (int) get_transient( $count_key ) + 1;
+		$settings  = self::get_settings();
+		$max       = max( 3, (int) ( $settings['brute_force_max_attempts'] ?? 10 ) );
+		$lock_mins = max( 1, (int) ( $settings['brute_force_lockout_minutes'] ?? 15 ) );
+		$ip        = $ip ? $ip : self::get_client_ip();
+		$count_key = 'praisonai_mcp_bf_cnt_' . md5( $ip );
+		$lock_key  = 'praisonai_mcp_bf_lock_' . md5( $ip );
+		$failures  = (int) get_transient( $count_key ) + 1;
 
 		set_transient( $count_key, $failures, $lock_mins * 60 );
 		if ( $failures >= $max ) {
@@ -191,7 +243,7 @@ class Security {
 				'label'  => __( 'Human-in-the-Loop (HITL) Approval Gate', 'praisonai-mcp' ),
 				'passed' => ! empty( $settings['hitl_enabled'] ),
 				'weight' => 10,
-				'tip'    => __( 'Pauses destructive actions like deletions, role changes, and refunds for admin approval.', 'praisonai-mcp' ),
+				'tip'    => __( 'Pauses destructive actions like deletions, option changes, and refunds for admin approval.', 'praisonai-mcp' ),
 			),
 			array(
 				'id'     => 'snapshots',
@@ -216,10 +268,10 @@ class Security {
 			),
 			array(
 				'id'     => 'safe_defaults',
-				'label'  => __( 'Safe Defaults (CIMD & Abilities Export Off)', 'praisonai-mcp' ),
-				'passed' => empty( $settings['oauth_allow_cimd'] ) && empty( $settings['abilities_bridge_export_enabled'] ),
+				'label'  => __( 'Safe Defaults (CIMD & Abilities Bridge Off)', 'praisonai-mcp' ),
+				'passed' => empty( $settings['oauth_allow_cimd'] ) && empty( $settings['abilities_bridge_enabled'] ) && empty( $settings['abilities_bridge_export_enabled'] ),
 				'weight' => 5,
-				'tip'    => __( 'Keeps optional CIMD fetches and Abilities export disabled unless explicitly enabled.', 'praisonai-mcp' ),
+				'tip'    => __( 'Keeps optional CIMD fetches and the Abilities API bridge disabled unless explicitly enabled.', 'praisonai-mcp' ),
 			),
 		);
 
@@ -295,21 +347,28 @@ class Security {
 	 * @return bool
 	 */
 	public static function ip_matches_cidr( $ip, $cidr ) {
+		$ip   = trim( (string) $ip );
 		$cidr = trim( (string) $cidr );
-		if ( '' === $cidr ) {
+		if ( '' === $ip || '' === $cidr ) {
 			return false;
 		}
 		if ( false === strpos( $cidr, '/' ) ) {
-			return $ip === $cidr;
+			$ip_bin   = @inet_pton( $ip ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			$cidr_bin = @inet_pton( $cidr ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			return false !== $ip_bin && false !== $cidr_bin && $ip_bin === $cidr_bin;
 		}
 		list( $subnet, $bits ) = explode( '/', $cidr, 2 );
+		$bits_str              = trim( $bits );
+		if ( ! preg_match( '/^\d+$/', $bits_str ) ) {
+			return false;
+		}
 		$ip_bin     = @inet_pton( $ip ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
-		$subnet_bin = @inet_pton( $subnet ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+		$subnet_bin = @inet_pton( trim( $subnet ) ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
 		if ( false === $ip_bin || false === $subnet_bin || strlen( $ip_bin ) !== strlen( $subnet_bin ) ) {
 			return false;
 		}
 		$max_bits = strlen( $ip_bin ) * 8;
-		$bits     = (int) $bits;
+		$bits     = (int) $bits_str;
 		if ( $bits < 0 || $bits > $max_bits ) {
 			return false;
 		}
@@ -331,19 +390,21 @@ class Security {
 	/**
 	 * Enforce per-identifier rate limiting (requests per minute).
 	 *
-	 * @param string $identifier Client ID, user ID, or IP.
-	 * @param int    $limit_rpm  Optional custom RPM override.
+	 * @param string   $identifier Client ID, user ID, or IP.
+	 * @param int|null $limit_rpm  Optional custom RPM override.
+	 * @param int      $cost       Number of request units to charge (default 1; batch calls charge batch size).
 	 * @return array|\WP_Error Rate limit metadata on success, WP_Error (429) if exceeded.
 	 */
-	public static function check_rate_limit( $identifier, $limit_rpm = null ) {
+	public static function check_rate_limit( $identifier, $limit_rpm = null, $cost = 1 ) {
 		$settings = self::get_settings();
 		$limit    = null !== $limit_rpm ? max( 1, (int) $limit_rpm ) : max( 1, (int) ( $settings['rate_limit_rpm'] ?? 60 ) );
+		$cost     = max( 1, (int) $cost );
 
 		$window_start = (int) ( floor( time() / 60 ) * 60 );
 		$key          = 'praisonai_mcp_rl_' . md5( $identifier . '_' . $window_start );
 		$count        = (int) get_transient( $key );
 
-		if ( $count >= $limit ) {
+		if ( ( $count + $cost ) > $limit ) {
 			$retry_after = max( 1, ( $window_start + 60 ) - time() );
 			return new \WP_Error(
 				'praisonai_mcp_rate_limited',
@@ -357,13 +418,144 @@ class Security {
 			);
 		}
 
-		set_transient( $key, $count + 1, 65 );
+		set_transient( $key, $count + $cost, 65 );
 
 		return array(
 			'limit'     => $limit,
-			'remaining' => max( 0, $limit - ( $count + 1 ) ),
+			'remaining' => max( 0, $limit - ( $count + $cost ) ),
 			'reset'     => $window_start + 60,
 		);
+	}
+
+	/**
+	 * Read the raw HTTP Origin header from a REST request or $_SERVER without silently discarding invalid values.
+	 *
+	 * @param \WP_REST_Request|null $request Optional REST request.
+	 * @return string
+	 */
+	public static function get_request_origin( $request = null ) {
+		$origin = '';
+		if ( $request instanceof \WP_REST_Request ) {
+			$origin = (string) $request->get_header( 'origin' );
+		}
+		if ( '' === $origin && isset( $_SERVER['HTTP_ORIGIN'] ) ) {
+			$origin = sanitize_text_field( wp_unslash( $_SERVER['HTTP_ORIGIN'] ) );
+		}
+		return trim( $origin );
+	}
+
+	/**
+	 * Check whether an Origin header is permitted by the configured CORS allowlist (or matches site origin).
+	 * Returns true when no Origin header is present (non-browser MCP clients).
+	 *
+	 * @param string $origin Raw Origin header value.
+	 * @return bool
+	 */
+	public static function is_origin_allowed( $origin ) {
+		$origin = trim( (string) $origin );
+		if ( '' === $origin ) {
+			return true;
+		}
+		$normalized_origin = strtolower( self::extract_origin( $origin ) );
+		if ( '' === $normalized_origin ) {
+			return false;
+		}
+
+		$settings        = self::get_settings();
+		$allowed_origins = self::parse_list( $settings['cors_allowed_origins'] ?? '' );
+		$site_origin     = self::extract_origin( home_url() );
+		if ( $site_origin ) {
+			$allowed_origins[] = $site_origin;
+		}
+
+		foreach ( $allowed_origins as $allowed ) {
+			$norm_allowed = strtolower( self::extract_origin( rtrim( $allowed, '/' ) ) );
+			if ( '' !== $norm_allowed && $norm_allowed === $normalized_origin ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Filter rest_pre_serve_request (priority 15) to prevent WP core's rest_send_cors_headers()
+	 * from reflecting arbitrary Origin headers with Access-Control-Allow-Credentials: true on plugin routes.
+	 *
+	 * @param bool              $served  Whether the request has already been served.
+	 * @param \WP_HTTP_Response $result  Response object.
+	 * @param \WP_REST_Request  $request Request object.
+	 * @param \WP_REST_Server   $server  Server instance.
+	 * @return bool
+	 */
+	public static function enforce_strict_cors_headers( $served, $result, $request, $server ) {
+		unset( $result, $server );
+		if ( ! ( $request instanceof \WP_REST_Request ) ) {
+			return $served;
+		}
+		$route  = (string) $request->get_route();
+		$prefix = '/' . PRAISONAI_MCP_REST_NAMESPACE;
+		if ( $route !== $prefix && 0 !== strpos( $route, $prefix . '/' ) ) {
+			return $served;
+		}
+
+		$origin = self::get_request_origin( $request );
+		if ( '' === $origin ) {
+			return $served;
+		}
+
+		$allowed = self::is_origin_allowed( $origin );
+		if ( ! $allowed ) {
+			if ( ! headers_sent() && function_exists( 'header_remove' ) ) {
+				header_remove( 'Access-Control-Allow-Origin' );
+				header_remove( 'Access-Control-Allow-Credentials' );
+				header_remove( 'Access-Control-Expose-Headers' );
+				header_remove( 'Access-Control-Allow-Methods' );
+				header_remove( 'Access-Control-Allow-Headers' );
+			}
+			return $served;
+		}
+
+		// Strip Allow-Credentials on cross-origin requests so cookies are not sent cross-site.
+		$site_origin = strtolower( self::extract_origin( home_url() ) );
+		$norm_origin = strtolower( self::extract_origin( $origin ) );
+		if ( '' !== $site_origin && $norm_origin !== $site_origin && ! headers_sent() && function_exists( 'header_remove' ) ) {
+			header_remove( 'Access-Control-Allow-Credentials' );
+		}
+
+		return $served;
+	}
+
+	/**
+	 * Add MCP protocol headers to WordPress REST allowed CORS headers.
+	 *
+	 * @param array $allow_headers Existing allowed headers.
+	 * @return array
+	 */
+	public static function filter_allowed_cors_headers( $allow_headers ) {
+		$allow_headers = is_array( $allow_headers ) ? $allow_headers : array();
+		foreach ( array( 'Mcp-Session-Id', 'MCP-Protocol-Version' ) as $hdr ) {
+			if ( ! in_array( $hdr, $allow_headers, true ) ) {
+				$allow_headers[] = $hdr;
+			}
+		}
+		return $allow_headers;
+	}
+
+	/**
+	 * Add MCP & RFC 9728 headers to WordPress REST exposed CORS headers.
+	 *
+	 * @param array $expose_headers Existing exposed headers.
+	 * @return array
+	 */
+	public static function filter_exposed_cors_headers( $expose_headers ) {
+		$expose_headers = is_array( $expose_headers ) ? $expose_headers : array();
+		foreach ( array( 'Mcp-Session-Id', 'MCP-Protocol-Version', 'WWW-Authenticate', 'X-RateLimit-Limit', 'X-RateLimit-Remaining' ) as $hdr ) {
+			if ( ! in_array( $hdr, $expose_headers, true ) ) {
+				$expose_headers[] = $hdr;
+			}
+		}
+		return $expose_headers;
 	}
 
 	/**
@@ -393,22 +585,16 @@ class Security {
 			}
 		}
 
-		$origin = isset( $_SERVER['HTTP_ORIGIN'] ) ? esc_url_raw( wp_unslash( $_SERVER['HTTP_ORIGIN'] ) ) : '';
-		if ( $origin ) {
-			$settings        = self::get_settings();
-			$allowed_origins = self::parse_list( $settings['cors_allowed_origins'] ?? '' );
-			$site_origin     = self::extract_origin( home_url() );
-			if ( $site_origin ) {
-				$allowed_origins[] = $site_origin;
-			}
-			foreach ( $allowed_origins as $allowed ) {
-				if ( rtrim( $allowed, '/' ) === rtrim( $origin, '/' ) ) {
-					$response->header( 'Access-Control-Allow-Origin', rtrim( $origin, '/' ) );
-					$response->header( 'Vary', 'Origin' );
+		$origin = self::get_request_origin();
+		if ( '' !== $origin ) {
+			$response->header( 'Vary', 'Origin' );
+			if ( self::is_origin_allowed( $origin ) ) {
+				$clean_origin = self::extract_origin( $origin );
+				if ( '' !== $clean_origin ) {
+					$response->header( 'Access-Control-Allow-Origin', $clean_origin );
 					$response->header( 'Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS' );
 					$response->header( 'Access-Control-Allow-Headers', 'Authorization, Content-Type, Mcp-Session-Id, MCP-Protocol-Version, Accept' );
-					$response->header( 'Access-Control-Expose-Headers', 'Mcp-Session-Id, WWW-Authenticate, X-RateLimit-Limit, X-RateLimit-Remaining' );
-					break;
+					$response->header( 'Access-Control-Expose-Headers', 'Mcp-Session-Id, MCP-Protocol-Version, WWW-Authenticate, X-RateLimit-Limit, X-RateLimit-Remaining' );
 				}
 			}
 		}
@@ -417,7 +603,54 @@ class Security {
 	}
 
 	/**
-	 * Validate an outbound URL to prevent SSRF (blocks non-HTTP(S), private & loopback IPs).
+	 * Emit raw HTTP security, rate-limit, and validated CORS headers (for SSE & well-known early handlers).
+	 *
+	 * @param array  $rate_info     Optional rate limit metadata.
+	 * @param string $cache_control Cache-Control header value.
+	 */
+	public static function send_raw_security_headers( $rate_info = array(), $cache_control = 'no-store, no-cache, must-revalidate, max-age=0' ) {
+		if ( headers_sent() ) {
+			return;
+		}
+		header( 'X-Content-Type-Options: nosniff' );
+		header( 'X-Frame-Options: DENY' );
+		header( 'Cache-Control: ' . $cache_control );
+		if ( 0 === strpos( $cache_control, 'no-store' ) ) {
+			header( 'Pragma: no-cache' );
+		}
+		header( 'Referrer-Policy: no-referrer' );
+		header( 'Permissions-Policy: camera=(), microphone=(), geolocation=()' );
+
+		if ( ! empty( $rate_info ) ) {
+			if ( isset( $rate_info['limit'] ) ) {
+				header( 'X-RateLimit-Limit: ' . (int) $rate_info['limit'] );
+			}
+			if ( isset( $rate_info['remaining'] ) ) {
+				header( 'X-RateLimit-Remaining: ' . (int) $rate_info['remaining'] );
+			}
+			if ( isset( $rate_info['retry_after'] ) ) {
+				header( 'Retry-After: ' . (int) $rate_info['retry_after'] );
+			}
+		}
+
+		$origin = self::get_request_origin();
+		if ( '' !== $origin ) {
+			header( 'Vary: Origin' );
+			if ( self::is_origin_allowed( $origin ) ) {
+				$clean_origin = self::extract_origin( $origin );
+				if ( '' !== $clean_origin ) {
+					header( 'Access-Control-Allow-Origin: ' . $clean_origin );
+					header( 'Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS' );
+					header( 'Access-Control-Allow-Headers: Authorization, Content-Type, Mcp-Session-Id, MCP-Protocol-Version, Accept' );
+					header( 'Access-Control-Expose-Headers: Mcp-Session-Id, MCP-Protocol-Version, WWW-Authenticate, X-RateLimit-Limit, X-RateLimit-Remaining' );
+				}
+			}
+		}
+	}
+
+	/**
+	 * Validate an outbound URL to prevent SSRF (blocks non-HTTP(S), userinfo, non-standard IPv4,
+	 * unauthorized ports, and private/reserved/CGNAT/multicast/NAT64 IPs).
 	 *
 	 * @param string $url           Target URL.
 	 * @param bool   $require_https Require HTTPS scheme.
@@ -425,41 +658,141 @@ class Security {
 	 */
 	public static function validate_external_url( $url, $require_https = true ) {
 		$url = trim( (string) $url );
-		if ( '' === $url || ! filter_var( $url, FILTER_VALIDATE_URL ) ) {
+		if ( '' === $url || preg_match( '/[\x00-\x1f\x7f]/', $url ) || ! filter_var( $url, FILTER_VALIDATE_URL ) ) {
 			return new \WP_Error( 'praisonai_mcp_invalid_url', __( 'Invalid URL.', 'praisonai-mcp' ) );
 		}
 
-		$parts  = wp_parse_url( $url );
-		$scheme = strtolower( $parts['scheme'] ?? '' );
-		$host   = strtolower( $parts['host'] ?? '' );
+		$parts = wp_parse_url( $url );
+		if ( ! is_array( $parts ) ) {
+			return new \WP_Error( 'praisonai_mcp_invalid_url', __( 'Invalid URL.', 'praisonai-mcp' ) );
+		}
 
+		if ( isset( $parts['user'] ) || isset( $parts['pass'] ) ) {
+			return new \WP_Error( 'praisonai_mcp_ssrf_userinfo', __( 'URLs with embedded credentials are not permitted.', 'praisonai-mcp' ) );
+		}
+
+		$scheme = strtolower( (string) ( $parts['scheme'] ?? '' ) );
 		if ( $require_https && 'https' !== $scheme ) {
 			return new \WP_Error( 'praisonai_mcp_https_required', __( 'HTTPS URL is required.', 'praisonai-mcp' ) );
 		}
 		if ( ! in_array( $scheme, array( 'http', 'https' ), true ) ) {
 			return new \WP_Error( 'praisonai_mcp_invalid_scheme', __( 'Only HTTP/HTTPS URLs are permitted.', 'praisonai-mcp' ) );
 		}
-		if ( '' === $host || in_array( $host, array( 'localhost', '127.0.0.1', '::1', '0.0.0.0', 'metadata.google.internal' ), true ) ) {
-			return new \WP_Error( 'praisonai_mcp_ssrf_blocked', __( 'Blocked internal or loopback host.', 'praisonai-mcp' ) );
-		}
 
-		$ips = array();
-		if ( filter_var( $host, FILTER_VALIDATE_IP ) ) {
-			$ips[] = $host;
-		} else {
-			$resolved = gethostbynamel( $host );
-			if ( is_array( $resolved ) ) {
-				$ips = $resolved;
+		if ( isset( $parts['port'] ) ) {
+			$port          = (int) $parts['port'];
+			$allowed_ports = $require_https ? array( 443 ) : array( 80, 443 );
+			if ( ! in_array( $port, $allowed_ports, true ) ) {
+				return new \WP_Error( 'praisonai_mcp_ssrf_port', __( 'Blocked non-standard outbound port.', 'praisonai-mcp' ) );
 			}
 		}
 
+		$raw_host = strtolower( (string) ( $parts['host'] ?? '' ) );
+		// Strip IPv6 brackets and trailing DNS root dot(s).
+		if ( '' !== $raw_host && '[' === $raw_host[0] && ']' === substr( $raw_host, -1 ) ) {
+			$raw_host = substr( $raw_host, 1, -1 );
+		}
+		$host = rtrim( $raw_host, '.' );
+
+		if (
+			'' === $host
+			|| in_array( $host, array( 'localhost', '127.0.0.1', '::1', '0.0.0.0', 'metadata.google.internal', 'metadata.goog' ), true )
+			|| '.localhost' === substr( $host, -10 )
+		) {
+			return new \WP_Error( 'praisonai_mcp_ssrf_blocked', __( 'Blocked internal or loopback host.', 'praisonai-mcp' ) );
+		}
+
+		// Reject non-standard IPv4 notations (e.g., 127.1, 0x7f000001, 0177.0.0.1, integer IPs).
+		$is_ip = false !== filter_var( $host, FILTER_VALIDATE_IP );
+		if ( ! $is_ip ) {
+			if (
+				false !== @ip2long( $host ) // phpcs:ignore WordPress.PHP.NoSilencedErrors
+				|| preg_match( '/^(?:0x[0-9a-f]+|0[0-7]+|\d+)(?:\.(?:0x[0-9a-f]+|0[0-7]+|\d+)){0,3}$/i', $host )
+			) {
+				return new \WP_Error( 'praisonai_mcp_ssrf_blocked', __( 'Non-standard IP address format is blocked.', 'praisonai-mcp' ) );
+			}
+		}
+
+		$ips = array();
+		if ( $is_ip ) {
+			$ips[] = $host;
+		} else {
+			if ( function_exists( 'dns_get_record' ) ) {
+				$a_records = @dns_get_record( $host, DNS_A ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+				if ( is_array( $a_records ) ) {
+					foreach ( $a_records as $rec ) {
+						if ( ! empty( $rec['ip'] ) ) {
+							$ips[] = $rec['ip'];
+						}
+					}
+				}
+				$aaaa_records = @dns_get_record( $host, DNS_AAAA ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+				if ( is_array( $aaaa_records ) ) {
+					foreach ( $aaaa_records as $rec ) {
+						if ( ! empty( $rec['ipv6'] ) ) {
+							$ips[] = $rec['ipv6'];
+						}
+					}
+				}
+			}
+			if ( empty( $ips ) ) {
+				$resolved = @gethostbynamel( $host ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+				if ( is_array( $resolved ) ) {
+					$ips = $resolved;
+				}
+			}
+		}
+
+		$ips = array_values( array_unique( $ips ) );
+		if ( empty( $ips ) ) {
+			return new \WP_Error( 'praisonai_mcp_ssrf_unresolvable', __( 'Could not resolve external host.', 'praisonai-mcp' ) );
+		}
+
 		foreach ( $ips as $ip ) {
-			if ( ! filter_var( $ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE ) ) {
+			if ( self::is_blocked_ssrf_ip( $ip ) ) {
 				return new \WP_Error( 'praisonai_mcp_ssrf_private_ip', __( 'Blocked private or reserved IP address.', 'praisonai-mcp' ) );
 			}
 		}
 
 		return true;
+	}
+
+	/**
+	 * Determine whether an IPv4/IPv6 address falls within private, loopback, link-local,
+	 * CGNAT, multicast, NAT64, or reserved ranges.
+	 *
+	 * @param string $ip Resolved IP address.
+	 * @return bool True if blocked.
+	 */
+	private static function is_blocked_ssrf_ip( $ip ) {
+		if ( ! filter_var( $ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE ) ) {
+			return true;
+		}
+
+		$blocked_cidrs = array(
+			'0.0.0.0/8',
+			'100.64.0.0/10',
+			'169.254.0.0/16',
+			'127.0.0.0/8',
+			'224.0.0.0/4',
+			'240.0.0.0/4',
+			'::/128',
+			'::1/128',
+			'::ffff:0:0/96',
+			'64:ff9b::/96',
+			'64:ff9b:1::/48',
+			'fc00::/7',
+			'fe80::/10',
+			'ff00::/8',
+		);
+
+		foreach ( $blocked_cidrs as $cidr ) {
+			if ( self::ip_matches_cidr( $ip, $cidr ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**

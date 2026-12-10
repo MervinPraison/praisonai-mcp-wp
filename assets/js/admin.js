@@ -70,18 +70,48 @@
 		return pre;
 	}
 
+	function toBase64Utf8(str) {
+		const bytes = new TextEncoder().encode(String(str));
+		let binary = '';
+		bytes.forEach((b) => {
+			binary += String.fromCharCode(b);
+		});
+		return btoa(binary);
+	}
+
+	function shellQuote(val) {
+		return "'" + String(val || 'admin').replace(/'/g, "'\\''") + "'";
+	}
+
 	async function postAjax(action, fields) {
 		const formData = new FormData();
 		formData.append('action', action);
 		formData.append('nonce', cfg.ajaxNonce || '');
 		Object.entries(fields).forEach(([k, v]) => formData.append(k, String(v)));
 
-		const res = await fetch(cfg.ajaxUrl, {
-			method: 'POST',
-			credentials: 'same-origin',
-			body: formData,
-		});
-		return res.json();
+		try {
+			const res = await fetch(cfg.ajaxUrl, {
+				method: 'POST',
+				credentials: 'same-origin',
+				body: formData,
+			});
+			let data = null;
+			try {
+				data = await res.json();
+			} catch (_) {
+				data = null;
+			}
+			if (!res.ok) {
+				const msg = (data && data.data && data.data.message) || ('Request failed (HTTP ' + res.status + ').');
+				return { success: false, data: { message: msg } };
+			}
+			if (!data || typeof data !== 'object') {
+				return { success: false, data: { message: 'Unexpected non-JSON response from server.' } };
+			}
+			return data;
+		} catch (err) {
+			return { success: false, data: { message: (err && err.message) || 'Network request failed.' } };
+		}
 	}
 
 	/**
@@ -152,7 +182,7 @@
 
 		const cursorObj = { url, headers: { Authorization: authHeader } };
 		const cursorDeepLink = 'cursor://anysphere.cursor-deeplink/mcp/install?name=' +
-			encodeURIComponent(slug) + '&config=' + encodeURIComponent(btoa(JSON.stringify(cursorObj)));
+			encodeURIComponent(slug) + '&config=' + encodeURIComponent(toBase64Utf8(JSON.stringify(cursorObj)));
 
 		const vscodeObj = { name: slug, type: 'http', url, headers: { Authorization: authHeader } };
 		const vscodeDeepLink = 'vscode:mcp/install?' + encodeURIComponent(JSON.stringify(vscodeObj));
@@ -318,12 +348,12 @@
 				steps: [
 					'For PraisonAI Python Agents: install `pip install praisonaiagents` and run the snippet below.',
 					'For n8n / Make / Zapier: use the MCP Client (Streamable HTTP) node with URL + Bearer header.',
-					'For zero-HTTP local STDIO agents: run `wp praisonai-mcp serve --user=' + (cfg.currentUser || 'admin') + '`.',
+					'For zero-HTTP local STDIO agents: run `wp praisonai-mcp serve --user=' + shellQuote(cfg.currentUser || 'admin') + '`.',
 				],
 				codeLabel: 'PraisonAI Python Agent Quickstart',
 				snippet: 'from praisonaiagents import Agent, MCP\n\nagent = Agent(\n    instructions="Audit and optimize WordPress content & SEO safely.",\n    tools=MCP("' + url + '", headers={"Authorization": "' + authHeader + '"})\n)\nagent.start("Run an SEO audit on our latest 5 posts")',
 				altLabel: 'curl Smoke Test & WP-CLI STDIO',
-				altSnippet: '# Live JSON-RPC curl test\ncurl -s -X POST "' + url + '" \\\n  -H "Content-Type: application/json" \\\n  -H "Authorization: ' + authHeader + '" \\\n  -d \'{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}\'\n\n# Local WP-CLI STDIO transport\nwp praisonai-mcp serve --user=' + (cfg.currentUser || 'admin'),
+				altSnippet: '# Live JSON-RPC curl test\ncurl -s -X POST "' + url + '" \\\n  -H "Content-Type: application/json" \\\n  -H "Authorization: ' + authHeader + '" \\\n  -d \'{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}\'\n\n# Local WP-CLI STDIO transport\nwp praisonai-mcp serve --user=' + shellQuote(cfg.currentUser || 'admin'),
 			},
 		};
 
@@ -617,7 +647,11 @@
 		btn.addEventListener('click', async () => {
 			const ok = await showModal('Revoke Token', [createTextParagraph((cfg.i18n && cfg.i18n.confirmRevoke) || 'Revoke token?')], true);
 			if (!ok) return;
-			await postAjax('praisonai_mcp_revoke_token', { token_id: btn.dataset.revokeToken });
+			const data = await postAjax('praisonai_mcp_revoke_token', { token_id: btn.dataset.revokeToken });
+			if (!data || !data.success) {
+				await showModal('Revoke Failed', [createTextParagraph((data && data.data && data.data.message) || 'Failed to revoke token.')], false);
+				return;
+			}
 			window.location.reload();
 		});
 	});
@@ -626,7 +660,11 @@
 		btn.addEventListener('click', async () => {
 			const ok = await showModal('Revoke OAuth Client', [createTextParagraph((cfg.i18n && cfg.i18n.confirmRevoke) || 'Revoke client?')], true);
 			if (!ok) return;
-			await postAjax('praisonai_mcp_revoke_client', { client_id: btn.dataset.revokeClient });
+			const data = await postAjax('praisonai_mcp_revoke_client', { client_id: btn.dataset.revokeClient });
+			if (!data || !data.success) {
+				await showModal('Revoke Failed', [createTextParagraph((data && data.data && data.data.message) || 'Failed to revoke OAuth client.')], false);
+				return;
+			}
 			window.location.reload();
 		});
 	});

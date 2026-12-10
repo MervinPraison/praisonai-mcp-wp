@@ -14,23 +14,59 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 /**
- * Lets AI agents safely discover and call third-party plugin REST endpoints under strict namespace & HTTP method allowlists.
+ * Lets AI agents safely discover and call third-party plugin REST endpoints under strict namespace & read-only GET allowlists.
  */
 class Tools_Governed_REST implements Tool_Provider {
 
 	/**
-	 * Administrative WordPress REST route prefixes permanently blocked from MCP REST proxy access.
+	 * Administrative and sensitive WordPress/WooCommerce REST route prefixes permanently blocked from MCP REST proxy access.
 	 *
 	 * @var string[]
 	 */
 	private static $blocked_route_prefixes = array(
+		'/wp/v2/users',
 		'/wp/v2/plugins',
 		'/wp/v2/themes',
-		'/wp/v2/users',
 		'/wp/v2/settings',
 		'/wp/v2/application-passwords',
 		'/wp/v2/block-directory',
+		'/wp/v2/block-renderer',
+		'/wp/v2/comments',
+		'/wp/v2/templates',
+		'/wp/v2/template-parts',
+		'/wp/v2/global-styles',
+		'/wp/v2/widgets',
+		'/wp/v2/widget-types',
+		'/wp/v2/sidebars',
+		'/wp/v2/navigation',
+		'/wp/v2/menus',
+		'/wp/v2/menu-items',
+		'/wp/v2/menu-locations',
+		'/wp/v2/blocks',
+		'/wp/v2/pattern-directory',
+		'/wp/v2/font-collections',
+		'/wp/v2/font-families',
+		'/wp/v2/entity-actions',
+		'/wp/v2/entity-fields',
+		'/wp/v2/view-config',
 		'/wp-site-health/',
+		'/wp-block-editor/',
+		'/wp-abilities/',
+		'/oembed/',
+		'/wc/v3/settings',
+		'/wc/v3/system_status',
+		'/wc/v3/webhooks',
+		'/wc/v3/customers',
+		'/wc/v3/orders',
+		'/wc/v3/payment_gateways',
+		'/wc/v3/coupons',
+		'/wc/v3/refunds',
+		'/wc/v3/shipping',
+		'/wc/v3/taxes',
+		'/wc/v3/reports',
+		'/wc/v3/data',
+		'/wc-admin/',
+		'/wc-analytics/',
 	);
 
 	/**
@@ -104,24 +140,28 @@ class Tools_Governed_REST implements Tool_Provider {
 		$out        = array();
 
 		foreach ( $routes as $route => $handlers ) {
-			if ( 0 === strpos( $route, '/' . PRAISONAI_MCP_REST_NAMESPACE ) || self::is_blocked_route( $route ) ) {
+			if ( 0 === stripos( $route, '/' . PRAISONAI_MCP_REST_NAMESPACE ) || self::is_blocked_route( $route ) ) {
 				continue; // Never expose own MCP/OAuth endpoints or administrative REST routes.
 			}
 			if ( ! self::route_in_allowed_namespaces( $route, $allowed_ns ) ) {
 				continue;
 			}
-			if ( $filter_ns && false === strpos( $route, $filter_ns ) ) {
+			if ( $filter_ns && false === stripos( $route, $filter_ns ) ) {
 				continue;
 			}
-			$methods = array();
+			$supports_get = false;
 			foreach ( (array) $handlers as $h ) {
-				if ( ! empty( $h['methods'] ) && is_array( $h['methods'] ) ) {
-					$methods = array_merge( $methods, array_keys( $h['methods'] ) );
+				if ( ! empty( $h['methods'] ) && is_array( $h['methods'] ) && ! empty( $h['methods']['GET'] ) ) {
+					$supports_get = true;
+					break;
 				}
+			}
+			if ( ! $supports_get ) {
+				continue;
 			}
 			$out[] = array(
 				'route'   => $route,
-				'methods' => array_values( array_unique( $methods ) ),
+				'methods' => array( 'GET' ),
 			);
 			if ( count( $out ) >= 100 ) {
 				break;
@@ -145,23 +185,36 @@ class Tools_Governed_REST implements Tool_Provider {
 		$settings   = Security::get_settings();
 		$allowed_ns = Security::parse_list( $settings['governed_rest_namespaces'] ?? '' );
 
-		$route  = '/' . ltrim( sanitize_text_field( (string) ( $args['route'] ?? '' ) ), '/' );
-		$method = strtoupper( sanitize_text_field( (string) ( $args['method'] ?? 'GET' ) ) );
-		$params = isset( $args['params'] ) && is_array( $args['params'] ) ? $args['params'] : array();
+		$raw_route = trim( (string) ( $args['route'] ?? '' ) );
+		$route     = '/' . ltrim( $raw_route, '/' );
+		$method    = strtoupper( sanitize_text_field( (string) ( $args['method'] ?? 'GET' ) ) );
+		$params    = isset( $args['params'] ) && is_array( $args['params'] ) ? $args['params'] : array();
 
 		if ( 'GET' !== $method ) {
 			return new \WP_Error( 'method_not_allowed', __( 'Governed REST API proxy is restricted to read-only GET requests.', 'praisonai-mcp' ) );
 		}
-		if ( 0 === strpos( $route, '/' . PRAISONAI_MCP_REST_NAMESPACE ) || self::is_blocked_route( $route ) ) {
+		if (
+			! preg_match( '#^/[a-zA-Z0-9/_\-]+$#', $route )
+			|| false !== strpos( $route, '//' )
+			|| false !== strpos( $route, '..' )
+		) {
+			return new \WP_Error( 'invalid_route', __( 'Invalid REST route format.', 'praisonai-mcp' ) );
+		}
+		if ( 0 === stripos( $route, '/' . PRAISONAI_MCP_REST_NAMESPACE ) || self::is_blocked_route( $route ) ) {
 			return new \WP_Error( 'forbidden_route', __( 'Access to this administrative or internal REST endpoint is blocked.', 'praisonai-mcp' ) );
 		}
 		if ( ! self::route_in_allowed_namespaces( $route, $allowed_ns ) ) {
 			return new \WP_Error( 'namespace_not_allowed', __( 'Target REST route is outside the configured namespace allowlist.', 'praisonai-mcp' ) );
 		}
 
-		$request = new \WP_REST_Request( $method, $route );
+		$blocked_params = array( '_method', '_envelope', '_embed', '_jsonp' );
+		$request        = new \WP_REST_Request( $method, $route );
 		foreach ( $params as $k => $v ) {
-			$request->set_param( sanitize_text_field( (string) $k ), $v );
+			$param_key = sanitize_text_field( (string) $k );
+			if ( '' === $param_key || in_array( strtolower( $param_key ), $blocked_params, true ) ) {
+				continue;
+			}
+			$request->set_param( $param_key, $v );
 		}
 
 		$response = rest_do_request( $request );
@@ -174,15 +227,19 @@ class Tools_Governed_REST implements Tool_Provider {
 	}
 
 	/**
-	 * Check whether a REST route targets a blocked administrative WordPress core endpoint.
+	 * Check whether a REST route targets a blocked administrative or sensitive endpoint.
 	 *
 	 * @param string $route Route path.
 	 * @return bool
 	 */
 	private static function is_blocked_route( $route ) {
-		$lower = strtolower( $route );
+		$lower = strtolower( (string) $route );
+		if ( preg_match( '#/(?:revisions|autosaves|application-passwords)(?:/|$)#i', $lower ) ) {
+			return true;
+		}
 		foreach ( self::$blocked_route_prefixes as $prefix ) {
-			if ( $lower === rtrim( $prefix, '/' ) || 0 === strpos( $lower, rtrim( $prefix, '/' ) . '/' ) ) {
+			$norm = rtrim( strtolower( $prefix ), '/' );
+			if ( $lower === $norm || 0 === strpos( $lower, $norm . '/' ) ) {
 				return true;
 			}
 		}
@@ -190,16 +247,21 @@ class Tools_Governed_REST implements Tool_Provider {
 	}
 
 	/**
-	 * Check whether a REST route starts with an allowed namespace.
+	 * Check whether a REST route starts with an allowed namespace (requiring a trailing slash).
 	 *
 	 * @param string $route      Route path.
 	 * @param array  $allowed_ns Allowed namespace prefixes.
 	 * @return bool
 	 */
 	private static function route_in_allowed_namespaces( $route, $allowed_ns ) {
+		$lower_route = strtolower( (string) $route );
 		foreach ( $allowed_ns as $ns ) {
-			$prefix = '/' . trim( $ns, '/' );
-			if ( $route === $prefix || 0 === strpos( $route, $prefix . '/' ) ) {
+			$trimmed = trim( strtolower( (string) $ns ), '/' );
+			if ( '' === $trimmed ) {
+				continue;
+			}
+			$lower_prefix = '/' . $trimmed;
+			if ( 0 === strpos( $lower_route, $lower_prefix . '/' ) ) {
 				return true;
 			}
 		}

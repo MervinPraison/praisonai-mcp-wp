@@ -20,6 +20,25 @@ if ( ! defined( 'ABSPATH' ) ) {
 class Tools_Core_Content implements Tool_Provider {
 
 	/**
+	 * Internal WordPress non-content post types blocked from MCP content tools.
+	 *
+	 * @var string[]
+	 */
+	private static $blocked_post_types = array(
+		'attachment',
+		'revision',
+		'nav_menu_item',
+		'custom_css',
+		'customize_changeset',
+		'oembed_cache',
+		'user_request',
+		'wp_global_styles',
+		'wp_navigation',
+		'wp_font_family',
+		'wp_font_face',
+	);
+
+	/**
 	 * Always available on any WordPress site.
 	 *
 	 * @return bool
@@ -171,6 +190,7 @@ class Tools_Core_Content implements Tool_Provider {
 						'taxonomy'   => array( 'type' => 'string', 'default' => 'category' ),
 						'hide_empty' => array( 'type' => 'boolean', 'default' => false ),
 						'search'     => array( 'type' => 'string' ),
+						'number'     => array( 'type' => 'integer', 'default' => 50, 'maximum' => 100 ),
 					),
 				),
 				'callback'    => array( $this, 'tool_list_terms' ),
@@ -303,19 +323,67 @@ class Tools_Core_Content implements Tool_Provider {
 	}
 
 	/**
+	 * Check whether a post type is an internal non-content CPT blocked from content tools.
+	 *
+	 * @param string $post_type Post type slug.
+	 * @return bool
+	 */
+	private static function is_blocked_post_type( $post_type ) {
+		return '' === $post_type || 'any' === $post_type || in_array( $post_type, self::$blocked_post_types, true );
+	}
+
+	/**
+	 * Check whether the current user may read a post object via MCP content tools.
+	 *
+	 * @param mixed $post Post object.
+	 * @return bool
+	 */
+	private static function can_read_post_object( $post ) {
+		if ( ! is_object( $post ) || empty( $post->ID ) ) {
+			return false;
+		}
+		if ( self::is_blocked_post_type( (string) ( $post->post_type ?? '' ) ) ) {
+			return false;
+		}
+		$is_public_readable = is_post_type_viewable( $post->post_type )
+			&& 'publish' === $post->post_status
+			&& empty( $post->post_password )
+			&& current_user_can( 'read_post', $post->ID );
+		return $is_public_readable || current_user_can( 'edit_post', $post->ID );
+	}
+
+	/**
 	 * Tool: list_posts.
 	 *
 	 * @param array $args Args.
-	 * @return array
+	 * @return array|\WP_Error
 	 */
 	public function tool_list_posts( $args ) {
-		$post_type = sanitize_key( $args['post_type'] ?? 'post' );
-		$status    = sanitize_key( $args['post_status'] ?? 'any' );
-		$per_page  = min( 100, max( 1, absint( $args['per_page'] ?? 20 ) ) );
-		$page      = max( 1, absint( $args['page'] ?? 1 ) );
+		$post_type = sanitize_key( (string) ( $args['post_type'] ?? 'post' ) );
+		if ( self::is_blocked_post_type( $post_type ) ) {
+			return new \WP_Error( 'invalid_post_type', __( 'This post type is not accessible via list_posts.', 'praisonai-mcp' ) );
+		}
+		$pto = get_post_type_object( $post_type );
+		if ( ! $pto ) {
+			return new \WP_Error( 'invalid_post_type', __( 'Unknown post type.', 'praisonai-mcp' ) );
+		}
 
-		// Non-editors can only list published posts unless they can edit posts.
-		if ( ! current_user_can( 'edit_posts' ) ) {
+		$edit_cap = ! empty( $pto->cap->edit_posts ) ? $pto->cap->edit_posts : 'edit_posts';
+		if ( ! is_post_type_viewable( $pto ) && ! current_user_can( $edit_cap ) ) {
+			return new \WP_Error( 'forbidden', __( 'You do not have permission to list this post type.', 'praisonai-mcp' ) );
+		}
+
+		$allowed_statuses = array( 'any', 'publish', 'draft', 'pending', 'private', 'future' );
+		$status           = sanitize_key( (string) ( $args['post_status'] ?? 'any' ) );
+		if ( ! in_array( $status, $allowed_statuses, true ) ) {
+			return new \WP_Error( 'invalid_status', __( 'Unsupported post_status filter.', 'praisonai-mcp' ) );
+		}
+
+		$per_page = min( 100, max( 1, absint( $args['per_page'] ?? 20 ) ) );
+		$page     = max( 1, absint( $args['page'] ?? 1 ) );
+
+		// Users without this post type's edit capability can only query published posts.
+		if ( ! current_user_can( $edit_cap ) ) {
 			$status = 'publish';
 		}
 
@@ -330,7 +398,7 @@ class Tools_Core_Content implements Tool_Provider {
 		$posts = get_posts( $query_args );
 		$items = array();
 		foreach ( $posts as $post ) {
-			if ( ( 'publish' !== $post->post_status || ! empty( $post->post_password ) ) && ! current_user_can( 'edit_post', $post->ID ) ) {
+			if ( ! self::can_read_post_object( $post ) ) {
 				continue;
 			}
 			$items[] = array(
@@ -360,11 +428,14 @@ class Tools_Core_Content implements Tool_Provider {
 	 */
 	public function tool_get_post( $args ) {
 		$post_id = absint( $args['post_id'] ?? 0 );
-		$post    = get_post( $post_id );
+		$post    = $post_id ? get_post( $post_id ) : null;
 		if ( ! $post ) {
 			return new \WP_Error( 'not_found', __( 'Post not found.', 'praisonai-mcp' ) );
 		}
-		if ( ( 'publish' !== $post->post_status || ! empty( $post->post_password ) ) && ! current_user_can( 'edit_post', $post->ID ) ) {
+		if ( self::is_blocked_post_type( (string) $post->post_type ) ) {
+			return new \WP_Error( 'invalid_post_type', __( 'This post type is not accessible via get_post.', 'praisonai-mcp' ) );
+		}
+		if ( ! self::can_read_post_object( $post ) ) {
 			return new \WP_Error( 'forbidden', __( 'You do not have permission to view this post.', 'praisonai-mcp' ) );
 		}
 
@@ -390,28 +461,41 @@ class Tools_Core_Content implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_create_post( $args ) {
-		$post_type = sanitize_key( $args['post_type'] ?? 'post' );
-		$pto       = get_post_type_object( $post_type );
+		$post_type = sanitize_key( (string) ( $args['post_type'] ?? 'post' ) );
+		if ( self::is_blocked_post_type( $post_type ) ) {
+			return new \WP_Error( 'invalid_post_type', __( 'Creating this internal post type is not permitted.', 'praisonai-mcp' ) );
+		}
+		$pto = get_post_type_object( $post_type );
 		if ( ! $pto ) {
 			return new \WP_Error( 'invalid_post_type', __( 'Unknown post type.', 'praisonai-mcp' ) );
 		}
-		$create_cap = $pto->cap->create_posts ?? 'edit_posts';
-		if ( ! current_user_can( $create_cap ) && ! current_user_can( $pto->cap->edit_posts ?? 'edit_posts' ) ) {
+		if ( ! is_post_type_viewable( $pto ) && ( empty( $pto->show_ui ) || empty( $pto->show_in_rest ) ) ) {
+			return new \WP_Error( 'forbidden', __( 'This post type cannot be created via MCP.', 'praisonai-mcp' ) );
+		}
+
+		$create_cap = ! empty( $pto->cap->create_posts ) ? $pto->cap->create_posts : ( ! empty( $pto->cap->edit_posts ) ? $pto->cap->edit_posts : 'edit_posts' );
+		if ( ! current_user_can( $create_cap ) ) {
 			return new \WP_Error( 'forbidden', __( 'You do not have permission to create this post type.', 'praisonai-mcp' ) );
 		}
 
-		$settings = Security::get_settings();
-		$status   = sanitize_key( $args['status'] ?? 'draft' );
+		$allowed_statuses = array( 'draft', 'pending', 'publish', 'private', 'future' );
+		$status           = sanitize_key( (string) ( $args['status'] ?? 'draft' ) );
+		if ( ! in_array( $status, $allowed_statuses, true ) ) {
+			return new \WP_Error( 'invalid_status', __( 'Invalid post status.', 'praisonai-mcp' ) );
+		}
+
+		$settings    = Security::get_settings();
+		$publish_cap = ! empty( $pto->cap->publish_posts ) ? $pto->cap->publish_posts : 'publish_posts';
 		if ( ! empty( $settings['drafts_only_mode'] ) ) {
 			$status = 'draft';
-		} elseif ( 'publish' === $status && ! current_user_can( 'publish_posts' ) ) {
+		} elseif ( in_array( $status, array( 'publish', 'future', 'private' ), true ) && ! current_user_can( $publish_cap ) ) {
 			$status = 'pending';
 		}
 
 		$post_data = array(
-			'post_title'   => sanitize_text_field( (string) ( $args['title'] ?? '' ) ),
-			'post_content' => wp_kses_post( (string) ( $args['content'] ?? '' ) ),
-			'post_excerpt' => sanitize_textarea_field( (string) ( $args['excerpt'] ?? '' ) ),
+			'post_title'   => wp_slash( sanitize_text_field( (string) ( $args['title'] ?? '' ) ) ),
+			'post_content' => wp_slash( wp_kses_post( (string) ( $args['content'] ?? '' ) ) ),
+			'post_excerpt' => wp_slash( sanitize_textarea_field( (string) ( $args['excerpt'] ?? '' ) ) ),
 			'post_type'    => $post_type,
 			'post_status'  => $status,
 			'post_author'  => get_current_user_id(),
@@ -428,7 +512,7 @@ class Tools_Core_Content implements Tool_Provider {
 			return $post_id;
 		}
 
-		if ( ! empty( $args['tags'] ) && is_array( $args['tags'] ) ) {
+		if ( ! empty( $args['tags'] ) && is_array( $args['tags'] ) && is_object_in_taxonomy( $post_type, 'post_tag' ) ) {
 			wp_set_post_tags( $post_id, array_map( 'sanitize_text_field', $args['tags'] ) );
 		}
 
@@ -450,35 +534,51 @@ class Tools_Core_Content implements Tool_Provider {
 	 */
 	public function tool_update_post( $args ) {
 		$post_id = absint( $args['post_id'] ?? 0 );
-		if ( ! $post_id || ! get_post( $post_id ) ) {
+		$post    = $post_id ? get_post( $post_id ) : null;
+		if ( ! $post ) {
 			return new \WP_Error( 'not_found', __( 'Post not found.', 'praisonai-mcp' ) );
+		}
+		if ( self::is_blocked_post_type( (string) $post->post_type ) ) {
+			return new \WP_Error( 'invalid_post_type', __( 'Updating this internal post type is not permitted.', 'praisonai-mcp' ) );
 		}
 		if ( ! current_user_can( 'edit_post', $post_id ) ) {
 			return new \WP_Error( 'forbidden', __( 'You do not have permission to edit this post.', 'praisonai-mcp' ) );
 		}
 
-		$snapshot_id = Snapshots::capture_post( $post_id, 'update_post' );
+		$writable = Security::assert_drafts_only_post_writable( $post );
+		if ( is_wp_error( $writable ) ) {
+			return $writable;
+		}
 
 		$update = array( 'ID' => $post_id );
-		if ( isset( $args['title'] ) ) {
-			$update['post_title'] = sanitize_text_field( (string) $args['title'] );
-		}
-		if ( isset( $args['content'] ) ) {
-			$update['post_content'] = wp_kses_post( (string) $args['content'] );
-		}
-		if ( isset( $args['excerpt'] ) ) {
-			$update['post_excerpt'] = sanitize_textarea_field( (string) $args['excerpt'] );
-		}
 		if ( isset( $args['status'] ) ) {
-			$settings = Security::get_settings();
-			$status   = sanitize_key( (string) $args['status'] );
-			if ( ! empty( $settings['drafts_only_mode'] ) && 'draft' !== $status ) {
+			$allowed_statuses = array( 'draft', 'pending', 'publish', 'private', 'future' );
+			$settings         = Security::get_settings();
+			$status           = sanitize_key( (string) $args['status'] );
+			if ( ! in_array( $status, $allowed_statuses, true ) ) {
+				return new \WP_Error( 'invalid_status', __( 'Invalid post status.', 'praisonai-mcp' ) );
+			}
+			if ( ! empty( $settings['drafts_only_mode'] ) && ! in_array( $status, array( 'draft', 'pending' ), true ) ) {
 				return new \WP_Error( 'drafts_only', __( 'Cannot change post status away from draft while Drafts-Only Safe Mode is active.', 'praisonai-mcp' ) );
 			}
-			if ( 'publish' === $status && ! current_user_can( 'publish_posts' ) ) {
-				return new \WP_Error( 'forbidden', __( 'User cannot publish posts.', 'praisonai-mcp' ) );
+			$pto         = get_post_type_object( $post->post_type );
+			$publish_cap = ( $pto && ! empty( $pto->cap->publish_posts ) ) ? $pto->cap->publish_posts : 'publish_posts';
+			if ( in_array( $status, array( 'publish', 'future', 'private' ), true ) && ! current_user_can( $publish_cap ) && ! current_user_can( 'publish_post', $post_id ) ) {
+				return new \WP_Error( 'forbidden', __( 'User cannot publish posts of this type.', 'praisonai-mcp' ) );
 			}
 			$update['post_status'] = $status;
+		}
+
+		$snapshot_id = Snapshots::capture_post( $post_id, 'update_post' );
+
+		if ( isset( $args['title'] ) ) {
+			$update['post_title'] = wp_slash( sanitize_text_field( (string) $args['title'] ) );
+		}
+		if ( isset( $args['content'] ) ) {
+			$update['post_content'] = wp_slash( wp_kses_post( (string) $args['content'] ) );
+		}
+		if ( isset( $args['excerpt'] ) ) {
+			$update['post_excerpt'] = wp_slash( sanitize_textarea_field( (string) $args['excerpt'] ) );
 		}
 		if ( isset( $args['slug'] ) ) {
 			$update['post_name'] = sanitize_title( (string) $args['slug'] );
@@ -507,11 +607,20 @@ class Tools_Core_Content implements Tool_Provider {
 	 */
 	public function tool_delete_post( $args ) {
 		$post_id = absint( $args['post_id'] ?? 0 );
-		if ( ! $post_id || ! get_post( $post_id ) ) {
+		$post    = $post_id ? get_post( $post_id ) : null;
+		if ( ! $post ) {
 			return new \WP_Error( 'not_found', __( 'Post not found.', 'praisonai-mcp' ) );
+		}
+		if ( self::is_blocked_post_type( (string) $post->post_type ) ) {
+			return new \WP_Error( 'invalid_post_type', __( 'Deleting this internal post type is not permitted.', 'praisonai-mcp' ) );
 		}
 		if ( ! current_user_can( 'delete_post', $post_id ) ) {
 			return new \WP_Error( 'forbidden', __( 'You do not have permission to delete this post.', 'praisonai-mcp' ) );
+		}
+
+		$writable = Security::assert_drafts_only_post_writable( $post );
+		if ( is_wp_error( $writable ) ) {
+			return $writable;
 		}
 
 		$snapshot_id  = Snapshots::capture_post( $post_id, 'delete_post' );
@@ -542,7 +651,7 @@ class Tools_Core_Content implements Tool_Provider {
 		foreach ( $types as $slug => $obj ) {
 			$out[] = array(
 				'slug'  => $slug,
-				'label' => is_object( $obj ) && isset( $obj->label ) ? $obj->label : $slug,
+				'label' => '' !== $obj->label ? $obj->label : $slug,
 			);
 		}
 		return array( 'post_types' => $out );
@@ -556,11 +665,19 @@ class Tools_Core_Content implements Tool_Provider {
 	 */
 	public function tool_create_preview_link( $args ) {
 		$post_id = absint( $args['post_id'] ?? 0 );
-		if ( ! $post_id || ! get_post( $post_id ) ) {
+		$post    = $post_id ? get_post( $post_id ) : null;
+		if ( ! $post ) {
 			return new \WP_Error( 'not_found', __( 'Post not found.', 'praisonai-mcp' ) );
 		}
 		if ( ! current_user_can( 'edit_post', $post_id ) ) {
 			return new \WP_Error( 'forbidden', __( 'Permission denied.', 'praisonai-mcp' ) );
+		}
+		if (
+			! in_array( $post->post_status, array( 'draft', 'pending', 'future' ), true )
+			|| ! empty( $post->post_password )
+			|| ! is_post_type_viewable( $post->post_type )
+		) {
+			return new \WP_Error( 'preview_not_allowed', __( 'Preview links are only permitted for non-password-protected draft, pending, or scheduled viewable posts.', 'praisonai-mcp' ) );
 		}
 
 		$hours   = min( 168, max( 1, absint( $args['expires_hours'] ?? 24 ) ) );
@@ -569,10 +686,10 @@ class Tools_Core_Content implements Tool_Provider {
 
 		$url = add_query_arg(
 			array(
-				'p'                      => $post_id,
-				'preview'                => 'true',
-				'praisonai_preview_exp'  => $expires,
-				'praisonai_preview_sig'  => $sig,
+				'p'                     => $post_id,
+				'preview'               => 'true',
+				'praisonai_preview_exp' => $expires,
+				'praisonai_preview_sig' => $sig,
 			),
 			home_url( '/' )
 		);
@@ -628,10 +745,20 @@ class Tools_Core_Content implements Tool_Provider {
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended
 		$sig = isset( $_GET['praisonai_preview_sig'] ) ? sanitize_text_field( wp_unslash( $_GET['praisonai_preview_sig'] ) ) : '';
 
-		if ( $exp && $sig && isset( $posts[0]->ID ) && self::verify_preview_token( (int) $posts[0]->ID, $exp, $sig ) ) {
+		if (
+			$exp
+			&& $sig
+			&& isset( $posts[0]->ID )
+			&& in_array( $posts[0]->post_status, array( 'draft', 'pending', 'future' ), true )
+			&& empty( $posts[0]->post_password )
+			&& is_post_type_viewable( $posts[0]->post_type )
+			&& self::verify_preview_token( (int) $posts[0]->ID, $exp, $sig )
+		) {
 			$posts[0]->post_status = 'publish';
-			header( 'X-Robots-Tag: noindex, nofollow', true );
-			header( 'Cache-Control: no-store, no-cache', true );
+			if ( ! headers_sent() ) {
+				header( 'X-Robots-Tag: noindex, nofollow', true );
+				header( 'Cache-Control: no-store, no-cache', true );
+			}
 		}
 		return $posts;
 	}
@@ -643,12 +770,25 @@ class Tools_Core_Content implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_list_terms( $args ) {
-		$taxonomy = sanitize_key( $args['taxonomy'] ?? 'category' );
-		$terms    = get_terms(
+		$taxonomy = sanitize_key( (string) ( $args['taxonomy'] ?? 'category' ) );
+		$tax      = get_taxonomy( $taxonomy );
+		if ( ! $tax ) {
+			return new \WP_Error( 'invalid_taxonomy', __( 'Unknown taxonomy.', 'praisonai-mcp' ) );
+		}
+		if ( ! is_taxonomy_viewable( $tax ) ) {
+			$manage_cap = ! empty( $tax->cap->manage_terms ) ? $tax->cap->manage_terms : 'manage_categories';
+			$assign_cap = ! empty( $tax->cap->assign_terms ) ? $tax->cap->assign_terms : 'edit_posts';
+			if ( ! current_user_can( $manage_cap ) && ! current_user_can( $assign_cap ) ) {
+				return new \WP_Error( 'forbidden', __( 'You do not have permission to view terms in this taxonomy.', 'praisonai-mcp' ) );
+			}
+		}
+
+		$terms = get_terms(
 			array(
 				'taxonomy'   => $taxonomy,
 				'hide_empty' => ! empty( $args['hide_empty'] ),
 				'search'     => sanitize_text_field( (string) ( $args['search'] ?? '' ) ),
+				'number'     => min( 100, max( 1, absint( $args['number'] ?? 50 ) ) ),
 			)
 		);
 		if ( is_wp_error( $terms ) ) {
@@ -673,9 +813,19 @@ class Tools_Core_Content implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_create_term( $args ) {
+		$taxonomy = sanitize_key( (string) ( $args['taxonomy'] ?? 'category' ) );
+		$tax      = get_taxonomy( $taxonomy );
+		if ( ! $tax ) {
+			return new \WP_Error( 'invalid_taxonomy', __( 'Unknown taxonomy.', 'praisonai-mcp' ) );
+		}
+		$edit_cap = ! empty( $tax->cap->edit_terms ) ? $tax->cap->edit_terms : 'manage_categories';
+		if ( ! current_user_can( $edit_cap ) ) {
+			return new \WP_Error( 'forbidden', __( 'You do not have permission to create terms in this taxonomy.', 'praisonai-mcp' ) );
+		}
+
 		$res = wp_insert_term(
 			sanitize_text_field( (string) ( $args['name'] ?? '' ) ),
-			sanitize_key( $args['taxonomy'] ?? 'category' ),
+			$taxonomy,
 			array(
 				'slug'        => sanitize_title( (string) ( $args['slug'] ?? '' ) ),
 				'description' => sanitize_textarea_field( (string) ( $args['description'] ?? '' ) ),
@@ -693,20 +843,40 @@ class Tools_Core_Content implements Tool_Provider {
 	 */
 	public function tool_get_post_meta( $args ) {
 		$post_id = absint( $args['post_id'] ?? 0 );
-		if ( ! current_user_can( 'edit_post', $post_id ) ) {
+		$post    = $post_id ? get_post( $post_id ) : null;
+		if ( ! $post ) {
+			return new \WP_Error( 'not_found', __( 'Post not found.', 'praisonai-mcp' ) );
+		}
+		if ( ! self::can_read_post_object( $post ) || ! current_user_can( 'edit_post', $post_id ) ) {
 			return new \WP_Error( 'forbidden', __( 'Permission denied.', 'praisonai-mcp' ) );
 		}
-		if ( ! empty( $args['meta_key'] ) ) {
-			$key = sanitize_text_field( (string) $args['meta_key'] );
+
+		if ( isset( $args['meta_key'] ) && '' !== (string) $args['meta_key'] ) {
+			$key = (string) $args['meta_key'];
+			if ( ! preg_match( '/^[a-zA-Z0-9][a-zA-Z0-9_\-]{0,190}$/', $key ) || is_protected_meta( $key, 'post' ) ) {
+				return new \WP_Error( 'protected_meta', __( 'Reading protected or invalid meta keys is blocked.', 'praisonai-mcp' ) );
+			}
+			if ( ! current_user_can( 'edit_post_meta', $post_id, $key ) ) {
+				return new \WP_Error( 'forbidden', __( 'You do not have permission to read this meta key.', 'praisonai-mcp' ) );
+			}
 			return array(
 				'post_id'    => $post_id,
 				'meta_key'   => $key, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- JSON response field name.
 				'meta_value' => get_post_meta( $post_id, $key, true ), // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- JSON response field name.
 			);
 		}
+
+		$all_meta  = get_post_meta( $post_id );
+		$safe_meta = array();
+		foreach ( (array) $all_meta as $k => $v ) {
+			if ( ! is_string( $k ) || is_protected_meta( $k, 'post' ) || ! current_user_can( 'edit_post_meta', $post_id, $k ) ) {
+				continue;
+			}
+			$safe_meta[ $k ] = $v;
+		}
 		return array(
 			'post_id' => $post_id,
-			'meta'    => get_post_meta( $post_id ),
+			'meta'    => $safe_meta,
 		);
 	}
 
@@ -718,16 +888,37 @@ class Tools_Core_Content implements Tool_Provider {
 	 */
 	public function tool_update_post_meta( $args ) {
 		$post_id  = absint( $args['post_id'] ?? 0 );
-		$meta_key = sanitize_text_field( (string) ( $args['meta_key'] ?? '' ) );
-		if ( ! $post_id || ! current_user_can( 'edit_post', $post_id ) ) {
+		$post     = $post_id ? get_post( $post_id ) : null;
+		$meta_key = (string) ( $args['meta_key'] ?? '' );
+
+		if ( ! $post ) {
+			return new \WP_Error( 'not_found', __( 'Post not found.', 'praisonai-mcp' ) );
+		}
+		if ( self::is_blocked_post_type( (string) $post->post_type ) ) {
+			return new \WP_Error( 'invalid_post_type', __( 'Modifying meta on this internal post type is blocked.', 'praisonai-mcp' ) );
+		}
+		if ( ! current_user_can( 'edit_post', $post_id ) ) {
 			return new \WP_Error( 'forbidden', __( 'Permission denied.', 'praisonai-mcp' ) );
 		}
-		if ( '' === $meta_key || 0 === strpos( $meta_key, '_wp_' ) ) {
-			return new \WP_Error( 'protected_meta', __( 'Modifying internal _wp_ meta keys directly is blocked.', 'praisonai-mcp' ) );
+
+		$writable = Security::assert_drafts_only_post_writable( $post );
+		if ( is_wp_error( $writable ) ) {
+			return $writable;
+		}
+
+		if ( ! preg_match( '/^[a-zA-Z0-9][a-zA-Z0-9_\-]{0,190}$/', $meta_key ) || is_protected_meta( $meta_key, 'post' ) ) {
+			return new \WP_Error( 'protected_meta', __( 'Modifying protected or invalid meta keys directly is blocked.', 'praisonai-mcp' ) );
+		}
+
+		$meta_cap = metadata_exists( 'post', $post_id, $meta_key ) ? 'edit_post_meta' : 'add_post_meta';
+		if ( ! current_user_can( $meta_cap, $post_id, $meta_key ) ) {
+			return new \WP_Error( 'forbidden', __( 'You do not have permission to modify this meta key.', 'praisonai-mcp' ) );
 		}
 
 		$snapshot_id = Snapshots::capture_post( $post_id, 'update_post_meta' );
-		update_post_meta( $post_id, $meta_key, sanitize_text_field( (string) ( $args['meta_value'] ?? '' ) ) );
+		$meta_value  = sanitize_text_field( (string) ( $args['meta_value'] ?? '' ) );
+		update_post_meta( $post_id, wp_slash( $meta_key ), wp_slash( $meta_value ) );
+		Tools_Site_Admin::maybe_auto_flush_cache();
 
 		return array(
 			'updated'      => true,
@@ -756,6 +947,18 @@ class Tools_Core_Content implements Tool_Provider {
 		$attachments = get_posts( $query_args );
 		$items       = array();
 		foreach ( $attachments as $att ) {
+			if ( ! empty( $att->post_parent ) ) {
+				$parent = get_post( (int) $att->post_parent );
+				if ( $parent ) {
+					$parent_public = is_post_type_viewable( $parent->post_type )
+						&& 'publish' === $parent->post_status
+						&& empty( $parent->post_password )
+						&& current_user_can( 'read_post', $parent->ID );
+					if ( ! $parent_public && ! current_user_can( 'edit_post', $parent->ID ) ) {
+						continue;
+					}
+				}
+			}
 			$items[] = array(
 				'id'        => (int) $att->ID,
 				'title'     => $att->post_title,
@@ -782,7 +985,7 @@ class Tools_Core_Content implements Tool_Provider {
 			return array( 'post_id' => $post_id, 'revisions' => array() );
 		}
 		$limit     = min( 50, max( 1, absint( $args['limit'] ?? 10 ) ) );
-		$revisions = array_slice( wp_get_post_revisions( $post_id ), 0, $limit );
+		$revisions = wp_get_post_revisions( $post_id, array( 'posts_per_page' => $limit ) );
 		$items     = array();
 		foreach ( $revisions as $rev ) {
 			$items[] = array(
@@ -808,10 +1011,20 @@ class Tools_Core_Content implements Tool_Provider {
 		if ( ! $rev ) {
 			return new \WP_Error( 'not_found', __( 'Revision not found.', 'praisonai-mcp' ) );
 		}
-		$parent_id = (int) $rev->post_parent;
+		$parent_id   = (int) $rev->post_parent;
+		$parent_post = get_post( $parent_id );
+		if ( ! $parent_post ) {
+			return new \WP_Error( 'not_found', __( 'Parent post not found.', 'praisonai-mcp' ) );
+		}
 		if ( ! current_user_can( 'edit_post', $parent_id ) ) {
 			return new \WP_Error( 'forbidden', __( 'Permission denied.', 'praisonai-mcp' ) );
 		}
+
+		$writable = Security::assert_drafts_only_post_writable( $parent_post );
+		if ( is_wp_error( $writable ) ) {
+			return $writable;
+		}
+
 		$snapshot_id = Snapshots::capture_post( $parent_id, 'restore_post_revision' );
 		$restored    = wp_restore_post_revision( $rev_id );
 		if ( ! $restored ) {
@@ -828,11 +1041,15 @@ class Tools_Core_Content implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_upload_media_from_url( $args ) {
-		$url = esc_url_raw( (string) ( $args['url'] ?? '' ) );
-		$ssrf = Security::validate_external_url( $url, true );
-		if ( is_wp_error( $ssrf ) ) {
-			return $ssrf;
+		$post_parent = absint( $args['post_parent'] ?? 0 );
+		if ( $post_parent > 0 ) {
+			$parent_post = get_post( $post_parent );
+			if ( ! $parent_post || ! current_user_can( 'edit_post', $post_parent ) ) {
+				return new \WP_Error( 'forbidden', __( 'You do not have permission to attach media to this post.', 'praisonai-mcp' ) );
+			}
 		}
+
+		$url = esc_url_raw( (string) ( $args['url'] ?? '' ), array( 'https' ) );
 
 		// Strict allowlist of safe media MIME types (no SVG/HTML/PHP/executables).
 		$allowed_mimes = array(
@@ -843,16 +1060,49 @@ class Tools_Core_Content implements Tool_Provider {
 			'pdf'          => 'application/pdf',
 		);
 
-		$response = wp_safe_remote_get(
-			$url,
-			array(
-				'timeout'            => 15,
-				'redirection'        => 2,
-				'reject_unsafe_urls' => true,
-				'limit_response_size' => 10 * 1024 * 1024, // 10MB hard limit.
-			)
-		);
-		if ( is_wp_error( $response ) || 200 !== (int) wp_remote_retrieve_response_code( $response ) ) {
+		$current_url = $url;
+		$response    = null;
+		for ( $hop = 0; $hop <= 2; $hop++ ) {
+			$ssrf = Security::validate_external_url( $current_url, true );
+			if ( is_wp_error( $ssrf ) ) {
+				return $ssrf;
+			}
+
+			$response = wp_safe_remote_get(
+				$current_url,
+				array(
+					'timeout'             => 15,
+					'redirection'         => 0,
+					'reject_unsafe_urls'  => true,
+					'limit_response_size' => 10 * 1024 * 1024, // 10MB hard limit.
+				)
+			);
+			if ( is_wp_error( $response ) ) {
+				return new \WP_Error( 'download_failed', __( 'Failed to fetch media from URL.', 'praisonai-mcp' ) );
+			}
+
+			$status_code = (int) wp_remote_retrieve_response_code( $response );
+			if ( in_array( $status_code, array( 301, 302, 303, 307, 308 ), true ) && $hop < 2 ) {
+				$location = wp_remote_retrieve_header( $response, 'location' );
+				if ( is_array( $location ) ) {
+					$location = (string) reset( $location );
+				}
+				$location = trim( (string) $location );
+				if ( '' === $location ) {
+					return new \WP_Error( 'download_failed', __( 'Redirect response missing Location header.', 'praisonai-mcp' ) );
+				}
+				if ( 0 === strpos( $location, '//' ) ) {
+					$location = 'https:' . $location;
+				} elseif ( 0 === strpos( $location, '/' ) ) {
+					$location = Security::extract_origin( $current_url ) . $location;
+				}
+				$current_url = esc_url_raw( $location, array( 'https' ) );
+				continue;
+			}
+			break;
+		}
+
+		if ( ! is_array( $response ) || 200 !== (int) wp_remote_retrieve_response_code( $response ) ) {
 			return new \WP_Error( 'download_failed', __( 'Failed to fetch media from URL.', 'praisonai-mcp' ) );
 		}
 
@@ -872,7 +1122,7 @@ class Tools_Core_Content implements Tool_Provider {
 			return new \WP_Error( 'tmp_failed', __( 'Could not stage temporary upload.', 'praisonai-mcp' ) );
 		}
 
-		$path_ext  = strtolower( pathinfo( (string) wp_parse_url( $url, PHP_URL_PATH ), PATHINFO_EXTENSION ) );
+		$path_ext  = strtolower( pathinfo( (string) wp_parse_url( $current_url, PHP_URL_PATH ), PATHINFO_EXTENSION ) );
 		$safe_name = 'pmcp-' . Security::generate_uuid() . ( $path_ext ? '.' . preg_replace( '/[^a-z0-9]/', '', $path_ext ) : '.bin' );
 
 		// Validate magic bytes & real file type against allowlist.
@@ -887,12 +1137,20 @@ class Tools_Core_Content implements Tool_Provider {
 			'tmp_name' => $tmp_file,
 		);
 
-		$attachment_id = media_handle_sideload(
-			$file_array,
-			absint( $args['post_parent'] ?? 0 ),
-			sanitize_text_field( (string) ( $args['title'] ?? '' ) ),
-			array( 'test_form' => false, 'mimes' => $allowed_mimes )
-		);
+		$mime_filter = static function () use ( $allowed_mimes ) {
+			return $allowed_mimes;
+		};
+		add_filter( 'upload_mimes', $mime_filter, PHP_INT_MAX );
+		try {
+			$attachment_id = media_handle_sideload(
+				$file_array,
+				$post_parent,
+				sanitize_text_field( (string) ( $args['title'] ?? '' ) ),
+				array()
+			);
+		} finally {
+			remove_filter( 'upload_mimes', $mime_filter, PHP_INT_MAX );
+		}
 
 		if ( is_wp_error( $attachment_id ) ) {
 			wp_delete_file( $tmp_file );
@@ -900,10 +1158,9 @@ class Tools_Core_Content implements Tool_Provider {
 		}
 
 		if ( ! empty( $args['alt_text'] ) ) {
-			update_post_meta( $attachment_id, '_wp_attachment_image_alt', sanitize_text_field( (string) $args['alt_text'] ) );
+			update_post_meta( $attachment_id, '_wp_attachment_image_alt', wp_slash( sanitize_text_field( (string) $args['alt_text'] ) ) );
 		}
 
-		// TODO(security): Optional antivirus/malware scanning hook for uploaded media.
 		do_action( 'praisonai_mcp_media_uploaded', $attachment_id );
 
 		return array(
