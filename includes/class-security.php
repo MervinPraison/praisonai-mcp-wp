@@ -483,7 +483,7 @@ class Security {
 	public static function get_request_origin( $request = null ) {
 		$origin = '';
 		if ( $request instanceof \WP_REST_Request ) {
-			$origin = (string) $request->get_header( 'origin' );
+			$origin = sanitize_text_field( (string) $request->get_header( 'origin' ) );
 		}
 		if ( '' === $origin && isset( $_SERVER['HTTP_ORIGIN'] ) ) {
 			$origin = sanitize_text_field( wp_unslash( $_SERVER['HTTP_ORIGIN'] ) );
@@ -829,6 +829,8 @@ class Security {
 			'::ffff:0:0/96',
 			'64:ff9b::/96',
 			'64:ff9b:1::/48',
+			'2001::/32',
+			'2002::/16',
 			'fc00::/7',
 			'fe80::/10',
 			'ff00::/8',

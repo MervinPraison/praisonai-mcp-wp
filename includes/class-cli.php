@@ -236,14 +236,17 @@ class CLI {
 	 */
 	private function resolve_cli_user( $spec ) {
 		if ( is_numeric( $spec ) ) {
-			return get_user_by( 'id', absint( $spec ) ) ?: null;
+			$user = get_user_by( 'id', absint( $spec ) );
+			return $user instanceof \WP_User ? $user : null;
 		}
 		if ( '' !== $spec ) {
-			return get_user_by( 'login', sanitize_user( $spec ) ) ?: null;
+			$user = get_user_by( 'login', sanitize_user( $spec ) );
+			return $user instanceof \WP_User ? $user : null;
 		}
 		$current_id = get_current_user_id();
 		if ( $current_id > 0 ) {
-			return get_user_by( 'id', $current_id ) ?: null;
+			$user = get_user_by( 'id', $current_id );
+			return $user instanceof \WP_User ? $user : null;
 		}
 		$admins = get_users( array( 'role' => 'administrator', 'number' => 1 ) );
 		return ! empty( $admins[0] ) ? $admins[0] : null;

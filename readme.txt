@@ -4,7 +4,7 @@ Tags: mcp, model context protocol, ai, oauth, woocommerce
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.0.7
+Stable tag: 1.0.8
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -98,6 +98,11 @@ Yes. `praisonai-mcp` automatically detects and integrates natively with `aiseo` 
 
 == Changelog ==
 
+= 1.0.8 =
+* **OAuth Consent, Token & Revocation Hardening**: Guarded all `$_GET` and `$_POST` scalar/integer reads in `Admin` with `is_scalar()` checks (preventing PHP 8 `TypeError` on array query params like `?resource[]=a`), strictly validated and canonicalized RFC 8707 `resource` on consent, token, and refresh endpoints (rejecting `javascript:` and malformed targets with `400`), stripped CR/LF/NUL bytes prior to consent redirects, added brute-force lockout protection and paired access-token revocation on `/oauth/revoke`, and scoped `remove_user_from_blog` token revocation to the target Multisite blog table.
+* **CPT Scope Guards, Safe Mode & SSRF Hardening**: Added a shared CPT access guard across core content, Gutenberg block, resource, and snapshot restore paths (blocking FSE templates, WooCommerce orders/coupons, forms, and ACF field-group CPTs, and requiring `mcp:woocommerce` scope for `product` access/restore), enforced Drafts-Only Safe Mode on `woo_update_order_status`, excluded sub-site tables for non-super-admins on Multisite blog 1 in `db_list_tables`, extended REST security headers across all `/praisonai-mcp/v1/*` routes, sanitized HTTP request headers and reflected error identifiers, and blocked IPv6 6to4 (`2002::/16`) and Teredo (`2001::/32`) SSRF transition CIDRs.
+* **WPCS & Plugin Check Cleanliness**: Resolved all remaining short ternaries, Yoda conditions, and bare `phpcs:ignore` comments with zero `InputNotSanitized` suppressions.
+
 = 1.0.7 =
 * **Strict OAuth & Admin Input Sanitization**: Sanitized OAuth `resource` (`sanitize_text_field()` + `esc_url_raw()`, storing only the validated canonical MCP endpoint URL), sanitized OAuth `redirect_uri` and RBAC `role_modes` early at input boundaries, and removed all `InputNotSanitized` PHPCS suppressions across the plugin.
 
@@ -141,6 +146,9 @@ Yes. `praisonai-mcp` automatically detects and integrates natively with `aiseo` 
 * Added Core Content, Revisions, Block-by-Block Editor, Expiring Preview Links, Cache Flushing, Praison AI SEO & Praison SEO / Yoast / Rank Math / SEOPress, WooCommerce, Elementor, ACF, Forms, Governed REST Proxy, Safe Dev Diagnostics, and WordPress 6.9+ Abilities API Bridge.
 
 == Upgrade Notice ==
+
+= 1.0.8 =
+Security and WPCS hardening: scalar-guarded OAuth/admin inputs, canonical RFC 8707 resource validation, refresh-token revocation cascade, CPT & WooCommerce scope guards, Multisite blog-scoped revocation & table isolation, and IPv6 6to4/Teredo SSRF blocking.
 
 = 1.0.6 =
 Replaced all remaining __return_true OAuth REST route callbacks with dedicated permission_callback checks (server enabled, OAuth/DCR toggles, IP rules) and guaranteed temporary file cleanup on media upload errors.

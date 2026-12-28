@@ -1808,6 +1808,250 @@ foreach ( $php_it as $fi ) {
 }
 pmcp_assert( empty( $return_true_hits ), 'v1.0.6: Zero __return_true callbacks exist anywhere in shipping PHP files' );
 
+// 22. v1.0.8 Hardening Regression Tests.
+echo "\n22. v1.0.8 Hardening Regression Tests\n";
+
+// 22a. Zero InputNotSanitized PHPCS suppressions anywhere in shipping PHP files.
+$ins_hits = array();
+$php_it2  = new RecursiveIteratorIterator( new RecursiveDirectoryIterator( dirname( __DIR__ ) ) );
+foreach ( $php_it2 as $fi ) {
+	if ( ! $fi->isFile() || 'php' !== $fi->getExtension() ) {
+		continue;
+	}
+	$rel = str_replace( dirname( __DIR__ ) . '/', '', $fi->getPathname() );
+	if ( 0 === strpos( $rel, 'tests/' ) || 0 === strpos( $rel, 'dist/' ) ) {
+		continue;
+	}
+	$src = (string) file_get_contents( $fi->getPathname() );
+	if ( false !== strpos( $src, 'InputNotSanitized' ) ) {
+		$ins_hits[] = $rel;
+	}
+}
+pmcp_assert( empty( $ins_hits ), 'v1.0.8: Zero InputNotSanitized suppressions exist anywhere in shipping PHP files' );
+
+// 22b. Admin::render_oauth_consent() is_scalar() GET array protection (?resource[]=a, ?redirect_uri[]=a) & javascript: resource rejection.
+$admin_ui = new \PraisonAI_MCP\Admin\Admin();
+wp_set_current_user( 1 );
+$orig_get = $_GET;
+$v108_warnings = array();
+set_error_handler(
+	static function ( $errno, $errstr ) use ( &$v108_warnings ) {
+		$v108_warnings[] = "[{$errno}] {$errstr}";
+		return true;
+	}
+);
+$array_die_status = 0;
+try {
+	$_GET = array(
+		'client_id'             => $dcr_conf_data['client_id'],
+		'redirect_uri'          => array( 'https://claude.ai/api/mcp/auth_callback' ),
+		'response_type'         => 'code',
+		'code_challenge'        => $challenge,
+		'code_challenge_method' => 'S256',
+		'resource'              => array( 'a' ),
+	);
+	ob_start();
+	$admin_ui->render_oauth_consent();
+	ob_end_clean();
+} catch ( \PMCP_Test_WP_Die_Exception $e ) {
+	if ( ob_get_level() > 0 ) {
+		ob_end_clean();
+	}
+	$array_die_status = $e->http_status;
+}
+restore_error_handler();
+pmcp_assert(
+	400 === $array_die_status && empty( $v108_warnings ),
+	'v1.0.8: render_oauth_consent() safely rejects ?resource[]=a & ?redirect_uri[]=a with 400 and ZERO PHP warnings/TypeErrors'
+);
+
+// javascript: resource bypass rejection (empty after esc_url_raw stripping!).
+$js_die_status = 0;
+try {
+	$_GET = array(
+		'client_id'             => $dcr_conf_data['client_id'],
+		'redirect_uri'          => 'https://claude.ai/api/mcp/auth_callback',
+		'response_type'         => 'code',
+		'code_challenge'        => $challenge,
+		'code_challenge_method' => 'S256',
+		'resource'              => 'javascript:',
+	);
+	ob_start();
+	$admin_ui->render_oauth_consent();
+	ob_end_clean();
+} catch ( \PMCP_Test_WP_Die_Exception $e ) {
+	if ( ob_get_level() > 0 ) {
+		ob_end_clean();
+	}
+	$js_die_status = $e->http_status;
+}
+pmcp_assert( 400 === $js_die_status, 'v1.0.8: render_oauth_consent() rejects ?resource=javascript: with HTTP 400' );
+
+$js_alert_die_status = 0;
+try {
+	$_GET = array(
+		'client_id'             => $dcr_conf_data['client_id'],
+		'redirect_uri'          => 'https://claude.ai/api/mcp/auth_callback',
+		'response_type'         => 'code',
+		'code_challenge'        => $challenge,
+		'code_challenge_method' => 'S256',
+		'resource'              => 'javascript:alert(1)',
+	);
+	ob_start();
+	$admin_ui->render_oauth_consent();
+	ob_end_clean();
+} catch ( \PMCP_Test_WP_Die_Exception $e ) {
+	if ( ob_get_level() > 0 ) {
+		ob_end_clean();
+	}
+	$js_alert_die_status = $e->http_status;
+}
+pmcp_assert( 400 === $js_alert_die_status, 'v1.0.8: render_oauth_consent() rejects ?resource=javascript:alert(1) with HTTP 400' );
+
+// Valid consent renders canonical MCP resource URL in hidden input.
+$_GET = array(
+	'client_id'             => $dcr_conf_data['client_id'],
+	'redirect_uri'          => 'https://claude.ai/api/mcp/auth_callback',
+	'response_type'         => 'code',
+	'code_challenge'        => $challenge,
+	'code_challenge_method' => 'S256',
+	'resource'              => 'HTTPS://EXAMPLE.TEST:443/wp-json/praisonai-mcp/v1/mcp/',
+);
+ob_start();
+$admin_ui->render_oauth_consent();
+$consent_html = (string) ob_get_clean();
+$_GET         = $orig_get;
+pmcp_assert(
+	false !== strpos( $consent_html, 'name="resource" value="https://example.test/wp-json/praisonai-mcp/v1/mcp"' ),
+	'v1.0.8: render_oauth_consent() outputs canonical MCP resource URL in hidden input'
+);
+
+// 22c. /oauth/token & /oauth/revoke hardening (javascript: resource, refresh revoke cascades to access tokens, blog-scoped revocation).
+$tok_js_req = new \WP_REST_Request( 'POST', '/praisonai-mcp/v1/oauth/token' );
+$tok_js_req->set_param( 'grant_type', 'refresh_token' );
+$tok_js_req->set_param( 'refresh_token', 'pmcp_rt_dummy_for_resource_check' );
+$tok_js_req->set_param( 'resource', 'javascript:' );
+$tok_js_resp = $oauth_srv->rest_token( $tok_js_req );
+pmcp_assert(
+	400 === $tok_js_resp->get_status() && 'invalid_target' === ( $tok_js_resp->get_data()['error'] ?? '' ),
+	'v1.0.8: /oauth/token rejects resource=javascript: with 400 invalid_target'
+);
+
+$rev_pair = OAuth_Server::issue_token_pair( 1, 'public-revoke-client', 'mcp:read' );
+pmcp_assert( ! is_wp_error( OAuth_Server::verify_bearer_token( $rev_pair['access_token'] ) ), 'v1.0.8: Fresh access token valid before refresh revocation' );
+$rev_req = new \WP_REST_Request( 'POST', '/praisonai-mcp/v1/oauth/revoke' );
+$rev_req->set_param( 'token', $rev_pair['refresh_token'] );
+$rev_resp = $oauth_srv->rest_revoke( $rev_req );
+pmcp_assert(
+	200 === $rev_resp->get_status() && is_wp_error( OAuth_Server::verify_bearer_token( $rev_pair['access_token'] ) ),
+	'v1.0.8: Revoking a refresh token via /oauth/revoke also revokes active access tokens for (user_id, client_id)'
+);
+
+$GLOBALS['pmcp_test_tables']['wp_9_praisonai_mcp_tokens'] = array(
+	1 => array(
+		'id'         => 1,
+		'user_id'    => 2,
+		'client_id'  => 'ms-client',
+		'token_type' => 'access',
+		'revoked_at' => null,
+	),
+);
+$oauth_srv->revoke_user_tokens_for_blog( 2, 9 );
+pmcp_assert(
+	! empty( $GLOBALS['pmcp_test_tables']['wp_9_praisonai_mcp_tokens'][1]['revoked_at'] ),
+	'v1.0.8: revoke_user_tokens_for_blog() targets target Multisite blog prefix table'
+);
+
+// 22d. Blocked FSE, WooCommerce order/coupon, Form, and ACF CPTs in Tools_Core_Content AND Tools_Blocks.
+$blocked_v108_cpts = array(
+	'wp_template',
+	'wp_template_part',
+	'wp_block',
+	'shop_order',
+	'shop_order_refund',
+	'shop_coupon',
+	'wpcf7_contact_form',
+	'wpforms',
+	'acf-field-group',
+	'acf-field',
+);
+$all_blocked_ok = true;
+foreach ( $blocked_v108_cpts as $bcpt ) {
+	$bp_id = wp_insert_post(
+		array(
+			'post_title'   => 'Blocked ' . $bcpt,
+			'post_content' => '<!-- wp:paragraph --><p>Secret</p><!-- /wp:paragraph -->',
+			'post_type'    => $bcpt,
+			'post_status'  => 'publish',
+			'post_author'  => 1,
+		)
+	);
+	$c_res = $all_tools['get_post']['callback']( array( 'post_id' => $bp_id ), $admin_auth );
+	$b_res = $blocks_tool->tool_get_post_blocks( array( 'post_id' => $bp_id ), $admin_auth );
+	if ( ! is_wp_error( $c_res ) || ! is_wp_error( $b_res ) ) {
+		$all_blocked_ok = false;
+	}
+}
+pmcp_assert( $all_blocked_ok, 'v1.0.8: All 10 FSE/Woo/Form/ACF sensitive CPTs are blocked in both content & block tools' );
+
+// 22e. product CPT requires mcp:woocommerce scope in content, block, and snapshot restore paths.
+$prod_id = wp_insert_post(
+	array(
+		'post_title'   => 'Scoped Woo Product',
+		'post_content' => '<!-- wp:paragraph --><p>Product desc</p><!-- /wp:paragraph -->',
+		'post_type'    => 'product',
+		'post_status'  => 'draft',
+		'post_author'  => 1,
+	)
+);
+$no_woo_auth  = array( 'user_id' => 1, 'client_id' => 'no-woo', 'scopes' => array( 'mcp:read', 'mcp:write' ) );
+$yes_woo_auth = array( 'user_id' => 1, 'client_id' => 'yes-woo', 'scopes' => array( 'mcp:read', 'mcp:write', 'mcp:woocommerce' ) );
+$prod_get_deny = $all_tools['get_post']['callback']( array( 'post_id' => $prod_id ), $no_woo_auth );
+$prod_blk_deny = $blocks_tool->tool_get_post_blocks( array( 'post_id' => $prod_id ), $no_woo_auth );
+$prod_get_ok   = $all_tools['get_post']['callback']( array( 'post_id' => $prod_id ), $yes_woo_auth );
+$prod_snap_id  = Snapshots::capture_post( $prod_id, 'woo_update_product', 1 );
+$prod_snap_deny = Snapshots::restore( $prod_snap_id, 1, $no_woo_auth );
+$prod_snap_ok   = Snapshots::restore( $prod_snap_id, 1, $yes_woo_auth );
+pmcp_assert(
+	is_wp_error( $prod_get_deny ) && 'praisonai_mcp_insufficient_scope' === $prod_get_deny->get_error_code()
+	&& is_wp_error( $prod_blk_deny ) && 'praisonai_mcp_insufficient_scope' === $prod_blk_deny->get_error_code()
+	&& ! is_wp_error( $prod_get_ok )
+	&& is_wp_error( $prod_snap_deny ) && 'forbidden' === $prod_snap_deny->get_error_code()
+	&& ! is_wp_error( $prod_snap_ok ),
+	'v1.0.8: product CPT enforces mcp:woocommerce scope across content, block, and snapshot restore paths'
+);
+
+// 22f. woo_update_order_status blocked when drafts_only_mode is enabled.
+$woo_tool = new \PraisonAI_MCP\Tools\Tools_WooCommerce();
+$s_dom_woo = Security::get_settings();
+$s_dom_woo['drafts_only_mode'] = true;
+update_option( 'praisonai_mcp_settings', $s_dom_woo );
+$woo_dom_res = $woo_tool->tool_update_order_status( array( 'order_id' => 999, 'status' => 'completed' ) );
+$s_dom_woo['drafts_only_mode'] = false;
+update_option( 'praisonai_mcp_settings', $s_dom_woo );
+pmcp_assert(
+	is_wp_error( $woo_dom_res ) && 'drafts_only' === $woo_dom_res->get_error_code(),
+	'v1.0.8: woo_update_order_status() is blocked when drafts_only_mode is enabled'
+);
+
+// 22g. SSRF blocks IPv6 6to4 (2002::/16) and Teredo (2001::/32) transition CIDRs.
+$ssrf_6to4   = Security::validate_external_url( 'https://[2002:7f00:0001::1]/', true );
+$ssrf_teredo = Security::validate_external_url( 'https://[2001:0000:4136:e378:8000:63bf:3fff:fdd2]/', true );
+pmcp_assert(
+	is_wp_error( $ssrf_6to4 ) && 'praisonai_mcp_ssrf_private_ip' === $ssrf_6to4->get_error_code()
+	&& is_wp_error( $ssrf_teredo ) && 'praisonai_mcp_ssrf_private_ip' === $ssrf_teredo->get_error_code(),
+	'v1.0.8: Security::validate_external_url() blocks IPv6 6to4 (2002::/16) and Teredo (2001::/32) SSRF CIDRs'
+);
+
+// 22h. filter_rest_after_callbacks() applies security headers to ALL /praisonai-mcp/v1/* routes (including OAuth).
+$oauth_hdr_req  = new \WP_REST_Request( 'GET', '/praisonai-mcp/v1/oauth/protected-resource' );
+$oauth_hdr_resp = $server->filter_rest_after_callbacks( new \WP_REST_Response( array( 'ok' => true ), 200 ), array(), $oauth_hdr_req );
+$oauth_hdrs     = $oauth_hdr_resp instanceof \WP_REST_Response ? $oauth_hdr_resp->get_headers() : array();
+pmcp_assert(
+	'nosniff' === ( $oauth_hdrs['X-Content-Type-Options'] ?? '' ) && 'DENY' === ( $oauth_hdrs['X-Frame-Options'] ?? '' ),
+	'v1.0.8: filter_rest_after_callbacks() applies security headers across all /praisonai-mcp/v1/* routes'
+);
+
 OAuth_Server::revoke_token_by_id( $v105_pat['id'] );
 OAuth_Server::revoke_token_by_id( $v105_ro['id'] );
 unset( $_SERVER['REMOTE_ADDR'] );

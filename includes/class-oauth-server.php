@@ -47,7 +47,7 @@ class OAuth_Server {
 		add_action( 'deleted_user', array( $this, 'revoke_all_user_tokens' ) );
 		add_action( 'set_user_role', array( $this, 'revoke_all_user_tokens' ) );
 		add_action( 'remove_user_role', array( $this, 'revoke_all_user_tokens' ) );
-		add_action( 'remove_user_from_blog', array( $this, 'revoke_all_user_tokens' ) );
+		add_action( 'remove_user_from_blog', array( $this, 'revoke_user_tokens_for_blog' ), 10, 2 );
 		add_action( 'wp_set_password', array( $this, 'handle_wp_set_password' ), 10, 2 );
 		add_action(
 			'after_password_reset',
@@ -489,7 +489,9 @@ class OAuth_Server {
 						'error_description' => $access->get_error_message(),
 					),
 					$status
-				)
+				),
+				array(),
+				$request
 			);
 		}
 
@@ -502,7 +504,9 @@ class OAuth_Server {
 						'error_description' => 'Dynamic Client Registration is disabled.',
 					),
 					403
-				)
+				),
+				array(),
+				$request
 			);
 		}
 
@@ -511,12 +515,13 @@ class OAuth_Server {
 			return Security::apply_security_headers(
 				new \WP_REST_Response(
 					array(
-						'error' => 'slow_down',
+						'error'             => 'slow_down',
 						'error_description' => $rl->get_error_message(),
 					),
 					429
 				),
-				$rl->get_error_data()
+				$rl->get_error_data(),
+				$request
 			);
 		}
 
@@ -540,7 +545,8 @@ class OAuth_Server {
 					),
 					429
 				),
-				$rl
+				$rl,
+				$request
 			);
 		}
 
@@ -957,7 +963,7 @@ class OAuth_Server {
 	 * @return array|null ['client_id' => string, 'client_secret' => string] or null.
 	 */
 	private static function extract_basic_auth_credentials( $request ) {
-		$auth_hdr = (string) $request->get_header( 'authorization' );
+		$auth_hdr = sanitize_text_field( (string) $request->get_header( 'authorization' ) );
 		if ( '' === $auth_hdr && isset( $_SERVER['HTTP_AUTHORIZATION'] ) ) {
 			$auth_hdr = sanitize_text_field( wp_unslash( $_SERVER['HTTP_AUTHORIZATION'] ) );
 		}
@@ -1108,7 +1114,7 @@ class OAuth_Server {
 			);
 		}
 
-		$raw_scope          = Security::string_arg( $request->get_param( 'scope' ) );
+		$raw_scope          = sanitize_text_field( Security::string_arg( $request->get_param( 'scope' ) ) );
 		$submitted_resource = sanitize_text_field( Security::string_arg( $request->get_param( 'resource' ) ) );
 		$sanitized_resource = '' !== $submitted_resource ? esc_url_raw( $submitted_resource ) : '';
 		if ( '' !== $submitted_resource && '' === $sanitized_resource ) {
@@ -1417,6 +1423,7 @@ class OAuth_Server {
 				),
 				$params['redirect_uri']
 			);
+			$redirect = (string) preg_replace( '/[\r\n\0]/', '', $redirect );
 			// phpcs:ignore WordPress.Security.SafeRedirect.wp_redirect_wp_redirect -- Validated exact match against registered client redirect_uris.
 			wp_redirect( $redirect );
 			exit;
@@ -1469,6 +1476,7 @@ class OAuth_Server {
 			$params['redirect_uri']
 		);
 
+		$redirect = (string) preg_replace( '/[\r\n\0]/', '', $redirect );
 		// phpcs:ignore WordPress.Security.SafeRedirect.wp_redirect_wp_redirect -- Validated exact match against registered client redirect_uris.
 		wp_redirect( $redirect );
 		exit;
@@ -1582,7 +1590,9 @@ class OAuth_Server {
 						'error_description' => $access->get_error_message(),
 					),
 					$status
-				)
+				),
+				array(),
+				$request
 			);
 		}
 
@@ -1591,12 +1601,13 @@ class OAuth_Server {
 			return Security::apply_security_headers(
 				new \WP_REST_Response(
 					array(
-						'error' => 'slow_down',
+						'error'             => 'slow_down',
 						'error_description' => $bf_check->get_error_message(),
 					),
 					429
 				),
-				is_array( $bf_check->get_error_data() ) ? $bf_check->get_error_data() : array()
+				is_array( $bf_check->get_error_data() ) ? $bf_check->get_error_data() : array(),
+				$request
 			);
 		}
 
@@ -1605,12 +1616,13 @@ class OAuth_Server {
 			return Security::apply_security_headers(
 				new \WP_REST_Response(
 					array(
-						'error' => 'slow_down',
+						'error'             => 'slow_down',
 						'error_description' => $rl->get_error_message(),
 					),
 					429
 				),
-				$rl->get_error_data()
+				$rl->get_error_data(),
+				$request
 			);
 		}
 
@@ -1639,11 +1651,12 @@ class OAuth_Server {
 	private function exchange_authorization_code( $request, $rl ) {
 		global $wpdb;
 
-		$code          = Security::string_arg( $request->get_param( 'code' ) );
-		$client_id     = sanitize_text_field( Security::string_arg( $request->get_param( 'client_id' ) ) );
-		$redirect_uri  = self::sanitize_redirect_uri( Security::string_arg( $request->get_param( 'redirect_uri' ) ) );
-		$code_verifier = Security::string_arg( $request->get_param( 'code_verifier' ) );
-		$resource      = trim( Security::string_arg( $request->get_param( 'resource' ) ) );
+		$code               = sanitize_text_field( Security::string_arg( $request->get_param( 'code' ) ) );
+		$client_id          = sanitize_text_field( Security::string_arg( $request->get_param( 'client_id' ) ) );
+		$redirect_uri       = self::sanitize_redirect_uri( sanitize_text_field( Security::string_arg( $request->get_param( 'redirect_uri' ) ) ) );
+		$code_verifier      = sanitize_text_field( Security::string_arg( $request->get_param( 'code_verifier' ) ) );
+		$submitted_resource = sanitize_text_field( Security::string_arg( $request->get_param( 'resource' ) ) );
+		$resource           = '' !== $submitted_resource ? esc_url_raw( $submitted_resource ) : '';
 
 		// Support RFC 6749 §2.3.1 client_secret_basic client_id extraction and consistency check.
 		$basic = self::extract_basic_auth_credentials( $request );
@@ -1653,12 +1666,13 @@ class OAuth_Server {
 				return Security::apply_security_headers(
 					new \WP_REST_Response(
 						array(
-							'error' => 'invalid_client',
+							'error'             => 'invalid_client',
 							'error_description' => 'Conflicting client_id values.',
 						),
 						401
 					),
-					$rl
+					$rl,
+					$request
 				);
 			}
 			if ( '' === $client_id ) {
@@ -1670,12 +1684,27 @@ class OAuth_Server {
 			return Security::apply_security_headers(
 				new \WP_REST_Response(
 					array(
-						'error' => 'invalid_request',
+						'error'             => 'invalid_request',
 						'error_description' => 'Missing required parameters (code, client_id, redirect_uri, code_verifier).',
 					),
 					400
 				),
-				$rl
+				$rl,
+				$request
+			);
+		}
+
+		if ( '' !== $submitted_resource && '' === $resource ) {
+			return Security::apply_security_headers(
+				new \WP_REST_Response(
+					array(
+						'error'             => 'invalid_target',
+						'error_description' => 'Resource indicator mismatch.',
+					),
+					400
+				),
+				$rl,
+				$request
 			);
 		}
 
@@ -1724,12 +1753,13 @@ class OAuth_Server {
 			return Security::apply_security_headers(
 				new \WP_REST_Response(
 					array(
-						'error' => 'invalid_grant',
+						'error'             => 'invalid_grant',
 						'error_description' => 'Authorization code already used or expired.',
 					),
 					400
 				),
-				$rl
+				$rl,
+				$request
 			);
 		}
 
@@ -1738,12 +1768,13 @@ class OAuth_Server {
 			return Security::apply_security_headers(
 				new \WP_REST_Response(
 					array(
-						'error' => 'invalid_grant',
+						'error'             => 'invalid_grant',
 						'error_description' => 'Client or redirect URI mismatch.',
 					),
 					400
 				),
-				$rl
+				$rl,
+				$request
 			);
 		}
 
@@ -1753,12 +1784,13 @@ class OAuth_Server {
 			return Security::apply_security_headers(
 				new \WP_REST_Response(
 					array(
-						'error' => 'invalid_client',
+						'error'             => 'invalid_client',
 						'error_description' => $client_auth->get_error_message(),
 					),
 					401
 				),
-				$rl
+				$rl,
+				$request
 			);
 		}
 
@@ -1767,12 +1799,13 @@ class OAuth_Server {
 			return Security::apply_security_headers(
 				new \WP_REST_Response(
 					array(
-						'error' => 'invalid_grant',
+						'error'             => 'invalid_grant',
 						'error_description' => 'PKCE verification failed.',
 					),
 					400
 				),
-				$rl
+				$rl,
+				$request
 			);
 		}
 
@@ -1800,12 +1833,13 @@ class OAuth_Server {
 			return Security::apply_security_headers(
 				new \WP_REST_Response(
 					array(
-						'error' => 'invalid_grant',
+						'error'             => 'invalid_grant',
 						'error_description' => 'User is no longer authorized on this site.',
 					),
 					400
 				),
-				$rl
+				$rl,
+				$request
 			);
 		}
 
@@ -1824,9 +1858,10 @@ class OAuth_Server {
 	private function exchange_refresh_token( $request, $rl ) {
 		global $wpdb;
 
-		$refresh_token = Security::string_arg( $request->get_param( 'refresh_token' ) );
-		$client_id     = sanitize_text_field( Security::string_arg( $request->get_param( 'client_id' ) ) );
-		$resource      = trim( Security::string_arg( $request->get_param( 'resource' ) ) );
+		$refresh_token      = sanitize_text_field( Security::string_arg( $request->get_param( 'refresh_token' ) ) );
+		$client_id          = sanitize_text_field( Security::string_arg( $request->get_param( 'client_id' ) ) );
+		$submitted_resource = sanitize_text_field( Security::string_arg( $request->get_param( 'resource' ) ) );
+		$resource           = '' !== $submitted_resource ? esc_url_raw( $submitted_resource ) : '';
 
 		$basic = self::extract_basic_auth_credentials( $request );
 		if ( is_array( $basic ) && '' !== $basic['client_id'] ) {
@@ -1835,12 +1870,13 @@ class OAuth_Server {
 				return Security::apply_security_headers(
 					new \WP_REST_Response(
 						array(
-							'error' => 'invalid_client',
+							'error'             => 'invalid_client',
 							'error_description' => 'Conflicting client_id values.',
 						),
 						401
 					),
-					$rl
+					$rl,
+					$request
 				);
 			}
 			if ( '' === $client_id ) {
@@ -1851,7 +1887,22 @@ class OAuth_Server {
 		if ( '' === $refresh_token ) {
 			return Security::apply_security_headers(
 				new \WP_REST_Response( array( 'error' => 'invalid_request' ), 400 ),
-				$rl
+				$rl,
+				$request
+			);
+		}
+
+		if ( '' !== $submitted_resource && '' === $resource ) {
+			return Security::apply_security_headers(
+				new \WP_REST_Response(
+					array(
+						'error'             => 'invalid_target',
+						'error_description' => 'Resource indicator mismatch.',
+					),
+					400
+				),
+				$rl,
+				$request
 			);
 		}
 
@@ -1872,7 +1923,8 @@ class OAuth_Server {
 			Security::record_auth_failure();
 			return Security::apply_security_headers(
 				new \WP_REST_Response( array( 'error' => 'invalid_grant' ), 400 ),
-				$rl
+				$rl,
+				$request
 			);
 		}
 
@@ -1884,12 +1936,13 @@ class OAuth_Server {
 			return Security::apply_security_headers(
 				new \WP_REST_Response(
 					array(
-						'error' => 'invalid_grant',
+						'error'             => 'invalid_grant',
 						'error_description' => 'Token reuse detected. Re-authorization required.',
 					),
 					400
 				),
-				$rl
+				$rl,
+				$request
 			);
 		}
 
@@ -1906,7 +1959,8 @@ class OAuth_Server {
 			Security::record_auth_failure();
 			return Security::apply_security_headers(
 				new \WP_REST_Response( array( 'error' => 'invalid_grant' ), 400 ),
-				$rl
+				$rl,
+				$request
 			);
 		}
 
@@ -1917,12 +1971,13 @@ class OAuth_Server {
 			return Security::apply_security_headers(
 				new \WP_REST_Response(
 					array(
-						'error' => 'invalid_client',
+						'error'             => 'invalid_client',
 						'error_description' => $client_auth->get_error_message(),
 					),
 					401
 				),
-				$rl
+				$rl,
+				$request
 			);
 		}
 
@@ -1950,12 +2005,13 @@ class OAuth_Server {
 			return Security::apply_security_headers(
 				new \WP_REST_Response(
 					array(
-						'error' => 'invalid_grant',
+						'error'             => 'invalid_grant',
 						'error_description' => 'User is no longer authorized on this site.',
 					),
 					400
 				),
-				$rl
+				$rl,
+				$request
 			);
 		}
 
@@ -1977,12 +2033,13 @@ class OAuth_Server {
 			return Security::apply_security_headers(
 				new \WP_REST_Response(
 					array(
-						'error' => 'invalid_grant',
+						'error'             => 'invalid_grant',
 						'error_description' => 'Token reuse detected. Re-authorization required.',
 					),
 					400
 				),
-				$rl
+				$rl,
+				$request
 			);
 		}
 
@@ -2007,11 +2064,12 @@ class OAuth_Server {
 		$access_ttl  = max( 300, (int) ( $settings['access_token_ttl'] ?? 3600 ) );
 		$refresh_ttl = max( 3600, (int) ( $settings['refresh_token_ttl'] ?? 2592000 ) );
 
-		$access_token  = 'pmcp_at_' . Security::generate_token( 32 );
-		$refresh_token = 'pmcp_rt_' . Security::generate_token( 36 );
-		$table         = $wpdb->prefix . 'praisonai_mcp_tokens';
-		$now           = current_time( 'mysql', true );
-		$resource      = $resource_uri ? $resource_uri : rest_url( PRAISONAI_MCP_REST_NAMESPACE . '/mcp' );
+		$access_token   = 'pmcp_at_' . Security::generate_token( 32 );
+		$refresh_token  = 'pmcp_rt_' . Security::generate_token( 36 );
+		$table          = $wpdb->prefix . 'praisonai_mcp_tokens';
+		$now            = current_time( 'mysql', true );
+		$clean_resource = esc_url_raw( (string) $resource_uri );
+		$resource       = '' !== $clean_resource ? $clean_resource : esc_url_raw( rest_url( PRAISONAI_MCP_REST_NAMESPACE . '/mcp' ) );
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		$wpdb->insert(
@@ -2085,7 +2143,7 @@ class OAuth_Server {
 				'client_id'    => 'pat:' . sanitize_title( '' !== $label_str ? $label_str : 'token' ),
 				'user_id'      => absint( $user_id ),
 				'scopes'       => self::sanitize_scopes( $scopes_str ),
-				'resource_uri' => rest_url( PRAISONAI_MCP_REST_NAMESPACE . '/mcp' ),
+				'resource_uri' => esc_url_raw( rest_url( PRAISONAI_MCP_REST_NAMESPACE . '/mcp' ) ),
 				'expires_at'   => gmdate( 'Y-m-d H:i:s', time() + ( $expires_days * DAY_IN_SECONDS ) ),
 				'created_at'   => current_time( 'mysql', true ),
 			),
@@ -2133,7 +2191,7 @@ class OAuth_Server {
 			);
 		}
 
-		$auth_header = (string) $request->get_header( 'authorization' );
+		$auth_header = sanitize_text_field( (string) $request->get_header( 'authorization' ) );
 		if ( '' === $auth_header && isset( $_SERVER['HTTP_AUTHORIZATION'] ) ) {
 			$auth_header = sanitize_text_field( wp_unslash( $_SERVER['HTTP_AUTHORIZATION'] ) );
 		}
@@ -2205,7 +2263,7 @@ class OAuth_Server {
 
 		// 3. Logged-in WP Administrator cookie + valid REST nonce (strictly for built-in Admin Playground).
 		if ( is_user_logged_in() && current_user_can( 'manage_options' ) && self::is_user_authorized_for_site( get_current_user_id() ) ) {
-			$nonce = (string) $request->get_header( 'x-wp-nonce' );
+			$nonce = sanitize_text_field( (string) $request->get_header( 'x-wp-nonce' ) );
 			if ( $nonce && wp_verify_nonce( $nonce, 'wp_rest' ) ) {
 				return array(
 					'user_id'   => get_current_user_id(),
@@ -2318,7 +2376,24 @@ class OAuth_Server {
 						'error_description' => $access->get_error_message(),
 					),
 					$status
-				)
+				),
+				array(),
+				$request
+			);
+		}
+
+		$bf_check = Security::check_brute_force_lockout();
+		if ( is_wp_error( $bf_check ) ) {
+			return Security::apply_security_headers(
+				new \WP_REST_Response(
+					array(
+						'error'             => 'slow_down',
+						'error_description' => $bf_check->get_error_message(),
+					),
+					429
+				),
+				is_array( $bf_check->get_error_data() ) ? $bf_check->get_error_data() : array(),
+				$request
 			);
 		}
 
@@ -2327,22 +2402,23 @@ class OAuth_Server {
 			return Security::apply_security_headers(
 				new \WP_REST_Response(
 					array(
-						'error' => 'slow_down',
+						'error'             => 'slow_down',
 						'error_description' => $rl->get_error_message(),
 					),
 					429
 				),
-				$rl->get_error_data()
+				$rl->get_error_data(),
+				$request
 			);
 		}
 
-		$token = Security::string_arg( $request->get_param( 'token' ) );
+		$token = sanitize_text_field( Security::string_arg( $request->get_param( 'token' ) ) );
 		if ( '' !== $token ) {
 			$table = $wpdb->prefix . 'praisonai_mcp_tokens';
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 			$row = $wpdb->get_row(
 				$wpdb->prepare(
-					'SELECT id, client_id FROM %i WHERE token_hash = %s LIMIT %d',
+					'SELECT id, client_id, user_id, token_type FROM %i WHERE token_hash = %s LIMIT %d',
 					$table,
 					Security::hash_token( $token ),
 					1
@@ -2390,15 +2466,29 @@ class OAuth_Server {
 			}
 
 			if ( $row ) {
+				$now = current_time( 'mysql', true );
 				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 				$wpdb->query(
 					$wpdb->prepare(
 						'UPDATE %i SET revoked_at = %s WHERE token_hash = %s AND revoked_at IS NULL',
 						$table,
-						current_time( 'mysql', true ),
+						$now,
 						Security::hash_token( $token )
 					)
 				);
+				if ( 'refresh' === (string) ( $row['token_type'] ?? '' ) && ! empty( $row['user_id'] ) && ! empty( $row['client_id'] ) ) {
+					// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+					$wpdb->query(
+						$wpdb->prepare(
+							'UPDATE %i SET revoked_at = %s WHERE user_id = %d AND client_id = %s AND token_type = %s AND revoked_at IS NULL',
+							$table,
+							$now,
+							absint( $row['user_id'] ),
+							(string) $row['client_id'],
+							'access'
+						)
+					);
+				}
 			}
 		}
 		return Security::apply_security_headers( new \WP_REST_Response( array( 'revoked' => true ), 200 ), $rl, $request );
@@ -2435,6 +2525,34 @@ class OAuth_Server {
 			return;
 		}
 		$table = $wpdb->prefix . 'praisonai_mcp_tokens';
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$wpdb->query(
+			$wpdb->prepare(
+				'UPDATE %i SET revoked_at = %s WHERE user_id = %d AND revoked_at IS NULL',
+				$table,
+				current_time( 'mysql', true ),
+				$user_id
+			)
+		);
+	}
+
+	/**
+	 * Revoke all tokens belonging to a user on a specific Multisite blog (triggered on remove_user_from_blog).
+	 *
+	 * @param int $user_id User ID.
+	 * @param int $blog_id Multisite blog ID (0 falls back to current blog prefix).
+	 */
+	public function revoke_user_tokens_for_blog( $user_id, $blog_id = 0 ) {
+		global $wpdb;
+		$user_id = absint( $user_id );
+		if ( ! $user_id ) {
+			return;
+		}
+		$blog_id = absint( $blog_id );
+		$prefix  = ( $blog_id > 0 && method_exists( $wpdb, 'get_blog_prefix' ) )
+			? $wpdb->get_blog_prefix( $blog_id )
+			: $wpdb->prefix;
+		$table   = $prefix . 'praisonai_mcp_tokens';
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 		$wpdb->query(
 			$wpdb->prepare(

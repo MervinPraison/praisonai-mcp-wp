@@ -130,9 +130,10 @@ class Tools_Blocks implements Tool_Provider {
 	 * Tool: get_post_blocks.
 	 *
 	 * @param array $args Args.
+	 * @param array $auth Optional MCP auth context.
 	 * @return array|\WP_Error
 	 */
-	public function tool_get_post_blocks( $args ) {
+	public function tool_get_post_blocks( $args, $auth = array() ) {
 		$post_id = Security::strict_int( $args['post_id'] ?? null );
 		if ( null === $post_id || $post_id < 1 ) {
 			return new \WP_Error( 'invalid_param', __( 'post_id must be a positive integer.', 'praisonai-mcp' ) );
@@ -140,6 +141,10 @@ class Tools_Blocks implements Tool_Provider {
 		$post = get_post( $post_id );
 		if ( ! $post ) {
 			return new \WP_Error( 'not_found', __( 'Post not found.', 'praisonai-mcp' ) );
+		}
+		$allowed = Tools_Core_Content::assert_post_type_allowed( (string) $post->post_type, is_array( $auth ) ? $auth : array() );
+		if ( is_wp_error( $allowed ) ) {
+			return $allowed;
 		}
 		if ( ! current_user_can( 'edit_post', $post_id ) ) {
 			return new \WP_Error( 'forbidden', __( 'Permission denied.', 'praisonai-mcp' ) );
@@ -158,9 +163,10 @@ class Tools_Blocks implements Tool_Provider {
 	 * Tool: update_post_block.
 	 *
 	 * @param array $args Args.
+	 * @param array $auth Optional MCP auth context.
 	 * @return array|\WP_Error
 	 */
-	public function tool_update_post_block( $args ) {
+	public function tool_update_post_block( $args, $auth = array() ) {
 		$post_id = Security::strict_int( $args['post_id'] ?? null );
 		if ( null === $post_id || $post_id < 1 ) {
 			return new \WP_Error( 'invalid_param', __( 'post_id must be a positive integer.', 'praisonai-mcp' ) );
@@ -170,6 +176,10 @@ class Tools_Blocks implements Tool_Provider {
 
 		if ( ! $post ) {
 			return new \WP_Error( 'not_found', __( 'Post not found.', 'praisonai-mcp' ) );
+		}
+		$allowed = Tools_Core_Content::assert_post_type_allowed( (string) $post->post_type, is_array( $auth ) ? $auth : array() );
+		if ( is_wp_error( $allowed ) ) {
+			return $allowed;
 		}
 		if ( ! current_user_can( 'edit_post', $post_id ) ) {
 			return new \WP_Error( 'forbidden', __( 'Permission denied.', 'praisonai-mcp' ) );
@@ -249,9 +259,10 @@ class Tools_Blocks implements Tool_Provider {
 	 * Tool: insert_post_block.
 	 *
 	 * @param array $args Args.
+	 * @param array $auth Optional MCP auth context.
 	 * @return array|\WP_Error
 	 */
-	public function tool_insert_post_block( $args ) {
+	public function tool_insert_post_block( $args, $auth = array() ) {
 		$post_id = Security::strict_int( $args['post_id'] ?? null );
 		if ( null === $post_id || $post_id < 1 ) {
 			return new \WP_Error( 'invalid_param', __( 'post_id must be a positive integer.', 'praisonai-mcp' ) );
@@ -261,6 +272,10 @@ class Tools_Blocks implements Tool_Provider {
 
 		if ( ! $post ) {
 			return new \WP_Error( 'not_found', __( 'Post not found.', 'praisonai-mcp' ) );
+		}
+		$allowed = Tools_Core_Content::assert_post_type_allowed( (string) $post->post_type, is_array( $auth ) ? $auth : array() );
+		if ( is_wp_error( $allowed ) ) {
+			return $allowed;
 		}
 		if ( ! current_user_can( 'edit_post', $post_id ) ) {
 			return new \WP_Error( 'forbidden', __( 'Permission denied.', 'praisonai-mcp' ) );
@@ -334,9 +349,10 @@ class Tools_Blocks implements Tool_Provider {
 	 * Tool: delete_post_block.
 	 *
 	 * @param array $args Args.
+	 * @param array $auth Optional MCP auth context.
 	 * @return array|\WP_Error
 	 */
-	public function tool_delete_post_block( $args ) {
+	public function tool_delete_post_block( $args, $auth = array() ) {
 		$post_id = Security::strict_int( $args['post_id'] ?? null );
 		if ( null === $post_id || $post_id < 1 ) {
 			return new \WP_Error( 'invalid_param', __( 'post_id must be a positive integer.', 'praisonai-mcp' ) );
@@ -349,6 +365,10 @@ class Tools_Blocks implements Tool_Provider {
 
 		if ( ! $post ) {
 			return new \WP_Error( 'not_found', __( 'Post not found.', 'praisonai-mcp' ) );
+		}
+		$allowed = Tools_Core_Content::assert_post_type_allowed( (string) $post->post_type, is_array( $auth ) ? $auth : array() );
+		if ( is_wp_error( $allowed ) ) {
+			return $allowed;
 		}
 		if ( ! current_user_can( 'edit_post', $post_id ) ) {
 			return new \WP_Error( 'forbidden', __( 'Permission denied.', 'praisonai-mcp' ) );
@@ -485,7 +505,7 @@ class Tools_Blocks implements Tool_Provider {
 			$path = '' === $prefix ? (string) $idx : $prefix . '.' . $idx;
 			$item = array(
 				'path'       => $path,
-				'block_name' => $block['blockName'] ?: 'core/freeform',
+				'block_name' => ! empty( $block['blockName'] ) ? $block['blockName'] : 'core/freeform',
 				'attrs'      => $block['attrs'] ?? array(),
 				'inner_html' => trim( (string) ( $block['innerHTML'] ?? '' ) ),
 			);

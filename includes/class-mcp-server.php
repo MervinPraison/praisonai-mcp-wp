@@ -132,6 +132,21 @@ class MCP_Server {
 	}
 
 	/**
+	 * Check whether a REST request targets any route in the plugin namespace (/praisonai-mcp/v1/*).
+	 *
+	 * @param mixed $request Incoming REST request.
+	 * @return bool
+	 */
+	private function is_plugin_rest_route( $request ) {
+		if ( ! ( $request instanceof \WP_REST_Request ) ) {
+			return false;
+		}
+		$route  = (string) $request->get_route();
+		$prefix = '/' . PRAISONAI_MCP_REST_NAMESPACE;
+		return $route === $prefix || 0 === strpos( $route, $prefix . '/' );
+	}
+
+	/**
 	 * Build an RFC 9728 / RFC 6750 / MCP 2025-11-25 WWW-Authenticate Bearer challenge header.
 	 *
 	 * @param string $error_code Optional OAuth error code (e.g., 'invalid_token', 'insufficient_scope').
@@ -161,7 +176,7 @@ class MCP_Server {
 	 * @return string
 	 */
 	private function extract_auth_header( $request ) {
-		$auth_hdr = (string) $request->get_header( 'authorization' );
+		$auth_hdr = sanitize_text_field( (string) $request->get_header( 'authorization' ) );
 		if ( '' === $auth_hdr && isset( $_SERVER['HTTP_AUTHORIZATION'] ) ) {
 			$auth_hdr = sanitize_text_field( wp_unslash( $_SERVER['HTTP_AUTHORIZATION'] ) );
 		}
@@ -253,7 +268,7 @@ class MCP_Server {
 	 */
 	public function filter_rest_after_callbacks( $response, $handler, $request ) {
 		unset( $handler );
-		if ( ! $this->is_mcp_or_diagnostics_route( $request ) ) {
+		if ( ! $this->is_plugin_rest_route( $request ) ) {
 			return $response;
 		}
 
@@ -291,7 +306,7 @@ class MCP_Server {
 		}
 
 		if ( $response instanceof \WP_REST_Response ) {
-			if ( 401 === (int) $response->get_status() ) {
+			if ( 401 === (int) $response->get_status() && $this->is_mcp_or_diagnostics_route( $request ) ) {
 				if ( in_array( $wp_err_code, array( 'praisonai_mcp_invalid_token', 'praisonai_mcp_invalid_audience' ), true ) ) {
 					$response->header(
 						'WWW-Authenticate',
@@ -353,7 +368,7 @@ class MCP_Server {
 	 */
 	public function filter_rest_post_dispatch( $response, $server, $request ) {
 		unset( $server );
-		if ( ! $this->is_mcp_or_diagnostics_route( $request ) ) {
+		if ( ! $this->is_plugin_rest_route( $request ) ) {
 			return $response;
 		}
 
@@ -369,7 +384,9 @@ class MCP_Server {
 			}
 		}
 
-		$this->evict_request_memo( $request );
+		if ( $this->is_mcp_or_diagnostics_route( $request ) ) {
+			$this->evict_request_memo( $request );
+		}
 		return $response;
 	}
 
@@ -725,7 +742,7 @@ class MCP_Server {
 
 		$http_method     = strtoupper( (string) $request->get_method() );
 		$rl_key          = ( $auth['client_id'] ?? 'anon' ) . '_' . Security::get_client_ip();
-		$protocol_header = trim( Security::string_arg( $request->get_header( 'mcp-protocol-version' ) ) );
+		$protocol_header = sanitize_text_field( trim( Security::string_arg( $request->get_header( 'mcp-protocol-version' ) ) ) );
 
 		// Validate MCP-Protocol-Version header on POST and DELETE when supplied.
 		if ( in_array( $http_method, array( 'POST', 'DELETE' ), true ) && '' !== $protocol_header ) {
@@ -740,7 +757,7 @@ class MCP_Server {
 				}
 				return Security::apply_security_headers(
 					new \WP_REST_Response(
-						$this->jsonrpc_error( null, -32600, sprintf( 'Unsupported MCP-Protocol-Version header: %s', $protocol_header ) ),
+						$this->jsonrpc_error( null, -32600, sprintf( 'Unsupported MCP-Protocol-Version header: %s', sanitize_text_field( $protocol_header ) ) ),
 						400
 					),
 					$rate_info,
@@ -755,7 +772,7 @@ class MCP_Server {
 		$rl_cost  = 1;
 
 		if ( 'POST' === $http_method ) {
-			$accept_header = trim( Security::string_arg( $request->get_header( 'accept' ) ) );
+			$accept_header = sanitize_text_field( trim( Security::string_arg( $request->get_header( 'accept' ) ) ) );
 			if (
 				'' !== $accept_header
 				&& false === stripos( $accept_header, 'application/json' )
@@ -1015,7 +1032,7 @@ class MCP_Server {
 		}
 
 		$jsonrpc = Security::string_arg( $message['jsonrpc'] ?? '' );
-		$method  = Security::string_arg( $message['method'] ?? '' );
+		$method  = sanitize_text_field( Security::string_arg( $message['method'] ?? '' ) );
 		$params  = isset( $message['params'] ) && is_array( $message['params'] ) ? $message['params'] : array();
 
 		// Client JSON-RPC 2.0 response message (result or error without method): accept silently (HTTP 202).
@@ -1112,7 +1129,7 @@ class MCP_Server {
 				return $is_notification ? null : $this->jsonrpc_result( $id, array( 'resourceTemplates' => $this->get_resource_templates( $auth ) ) );
 
 			case 'resources/read':
-				$uri = Security::string_arg( $params['uri'] ?? '' );
+				$uri = sanitize_text_field( Security::string_arg( $params['uri'] ?? '' ) );
 				$res = $this->read_resource( $uri, $auth );
 				if ( is_wp_error( $res ) ) {
 					$err_data = ( 'not_found' === $res->get_error_code() ) ? array( 'uri' => $uri ) : null;
@@ -1136,7 +1153,7 @@ class MCP_Server {
 				return $is_notification ? null : $this->jsonrpc_result( $id, $res );
 
 			default:
-				return $is_notification ? null : $this->jsonrpc_error( $id, -32601, sprintf( 'Method not found: %s', $method ) );
+				return $is_notification ? null : $this->jsonrpc_error( $id, -32601, sprintf( 'Method not found: %s', sanitize_text_field( $method ) ) );
 		}
 	}
 
@@ -1600,7 +1617,7 @@ class MCP_Server {
 			return true;
 		}
 
-		return new \WP_Error( 'not_found', sprintf( 'Unknown resource URI: %s', $uri ) );
+		return new \WP_Error( 'not_found', sprintf( 'Unknown resource URI: %s', sanitize_text_field( (string) $uri ) ) );
 	}
 
 	/**
@@ -1834,6 +1851,21 @@ class MCP_Server {
 					);
 					return $err;
 				}
+				$post_allowed = Tools\Tools_Core_Content::assert_post_type_allowed( (string) $post->post_type, $auth );
+				if ( is_wp_error( $post_allowed ) ) {
+					Audit_Log::record(
+						array(
+							'user_id'       => $auth['user_id'] ?? 0,
+							'client_id'     => $auth['client_id'] ?? '',
+							'method'        => 'resources/read',
+							'tool_name'     => (string) $uri,
+							'status'        => 'denied',
+							'error_message' => $post_allowed->get_error_message(),
+							'duration_ms'   => (int) round( ( microtime( true ) - $started ) * 1000 ),
+						)
+					);
+					return $post_allowed;
+				}
 				$is_viewable = function_exists( 'is_post_type_viewable' )
 					? is_post_type_viewable( $post->post_type )
 					: in_array( (string) $post->post_type, array( 'post', 'page' ), true );
@@ -1862,7 +1894,7 @@ class MCP_Server {
 					'url'     => get_permalink( $post->ID ),
 				);
 			} else {
-				$err = new \WP_Error( 'not_found', sprintf( 'Unknown resource URI: %s', $uri ) );
+				$err = new \WP_Error( 'not_found', sprintf( 'Unknown resource URI: %s', sanitize_text_field( (string) $uri ) ) );
 				Audit_Log::record(
 					array(
 						'user_id'       => $auth['user_id'] ?? 0,

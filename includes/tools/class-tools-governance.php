@@ -99,7 +99,8 @@ class Tools_Governance implements Tool_Provider {
 						return new \WP_Error( 'not_found', __( 'Approval request not found.', 'praisonai-mcp' ) );
 					}
 					// Ownership check: users may only check their own approval requests unless administrator.
-					if ( (int) $row['user_id'] !== (int) ( $auth['user_id'] ?? 0 ) && ! current_user_can( 'manage_options' ) ) {
+					$auth_user_id = (int) ( $auth['user_id'] ?? 0 );
+					if ( $auth_user_id !== (int) $row['user_id'] && ! current_user_can( 'manage_options' ) ) {
 						return new \WP_Error( 'forbidden', __( 'Permission denied to view this approval request.', 'praisonai-mcp' ) );
 					}
 					return array(

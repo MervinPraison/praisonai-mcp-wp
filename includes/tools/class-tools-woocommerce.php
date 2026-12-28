@@ -607,6 +607,11 @@ class Tools_WooCommerce implements Tool_Provider {
 	 * @return array|\WP_Error
 	 */
 	public function tool_update_order_status( $args ) {
+		$settings = Security::get_settings();
+		if ( ! empty( $settings['drafts_only_mode'] ) ) {
+			return new \WP_Error( 'drafts_only', __( 'Updating WooCommerce order status is blocked while Drafts-Only Safe Mode is active.', 'praisonai-mcp' ) );
+		}
+
 		$order_id = Security::strict_int( $args['order_id'] ?? null );
 		if ( null === $order_id || $order_id < 1 ) {
 			return new \WP_Error( 'invalid_param', __( 'order_id must be a positive integer.', 'praisonai-mcp' ) );

@@ -602,7 +602,7 @@ class Tools_Site_Admin implements Tool_Provider {
 					foreach ( (array) $instances as $inst ) {
 						$events[] = array(
 							'hook'      => $hook,
-							'schedule'  => $inst['schedule'] ?: 'once',
+							'schedule'  => ! empty( $inst['schedule'] ) ? $inst['schedule'] : 'once',
 							'next_run'  => gmdate( 'Y-m-d H:i:s', (int) $timestamp ) . ' UTC',
 						);
 						if ( count( $events ) >= $limit ) {
@@ -710,6 +710,18 @@ class Tools_Site_Admin implements Tool_Provider {
 			),
 			ARRAY_A
 		);
+		if ( function_exists( 'is_multisite' ) && is_multisite() && function_exists( 'is_main_site' ) && is_main_site() && ! is_super_admin() ) {
+			$subsite_pattern = '/^' . preg_quote( (string) $wpdb->prefix, '/' ) . '[0-9]+_/';
+			$rows            = array_values(
+				array_filter(
+					$rows,
+					static function ( $row ) use ( $subsite_pattern ) {
+						$table_name = (string) ( $row['name'] ?? '' );
+						return 1 !== preg_match( $subsite_pattern, $table_name );
+					}
+				)
+			);
+		}
 		return array( 'count' => count( $rows ), 'tables' => $rows );
 	}
 

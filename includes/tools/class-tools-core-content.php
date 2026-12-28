@@ -20,7 +20,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 class Tools_Core_Content implements Tool_Provider {
 
 	/**
-	 * Internal WordPress non-content post types blocked from MCP content tools.
+	 * Internal WordPress non-content post types blocked from MCP content & block tools.
 	 *
 	 * @var string[]
 	 */
@@ -36,6 +36,24 @@ class Tools_Core_Content implements Tool_Provider {
 		'wp_navigation',
 		'wp_font_family',
 		'wp_font_face',
+	);
+
+	/**
+	 * Sensitive FSE, WooCommerce order/coupon, form, and ACF post types forbidden in generic MCP content & block tools.
+	 *
+	 * @var string[]
+	 */
+	private static $restricted_post_types = array(
+		'wp_template',
+		'wp_template_part',
+		'wp_block',
+		'shop_order',
+		'shop_order_refund',
+		'shop_coupon',
+		'wpcf7_contact_form',
+		'wpforms',
+		'acf-field-group',
+		'acf-field',
 	);
 
 	/**
@@ -323,7 +341,7 @@ class Tools_Core_Content implements Tool_Provider {
 	}
 
 	/**
-	 * Check whether a post type is an internal non-content CPT blocked from content tools.
+	 * Check whether a post type is an internal/sensitive CPT blocked from generic content & block tools.
 	 *
 	 * @param string $post_type Post type slug.
 	 * @return bool
@@ -333,16 +351,67 @@ class Tools_Core_Content implements Tool_Provider {
 	}
 
 	/**
-	 * Check whether the current user may read a post object via MCP content tools.
+	 * Assert that a post type is allowed for generic content/block tools under the caller's OAuth scope context.
 	 *
-	 * @param mixed $post Post object.
+	 * @param string $post_type Post type slug.
+	 * @param array  $context   Optional MCP auth context containing 'scopes'.
+	 * @return true|\WP_Error
+	 */
+	public static function assert_post_type_allowed( $post_type, $context = array() ) {
+		$post_type = sanitize_key( (string) $post_type );
+		if ( self::is_blocked_post_type( $post_type ) ) {
+			return new \WP_Error(
+				'invalid_post_type',
+				__( 'This internal post type is not accessible via generic MCP content or block tools.', 'praisonai-mcp' )
+			);
+		}
+		if ( in_array( $post_type, self::$restricted_post_types, true ) ) {
+			return new \WP_Error(
+				'forbidden',
+				__( 'This specialized post type is restricted and not accessible via generic MCP content or block tools.', 'praisonai-mcp' )
+			);
+		}
+
+		if ( in_array( $post_type, array( 'product', 'product_variation' ), true ) && is_array( $context ) && array_key_exists( 'scopes', $context ) ) {
+			$scopes = (array) $context['scopes'];
+			if ( ! in_array( 'mcp:woocommerce', $scopes, true ) && ! in_array( 'mcp:admin', $scopes, true ) ) {
+				return new \WP_Error(
+					'praisonai_mcp_insufficient_scope',
+					__( 'The mcp:woocommerce scope is required to access WooCommerce products.', 'praisonai-mcp' ),
+					array(
+						'status'         => 403,
+						'required_scope' => 'mcp:woocommerce',
+					)
+				);
+			}
+		}
+
+		return true;
+	}
+
+	/**
+	 * Determine whether a post type is blocked or restricted for the given auth context.
+	 *
+	 * @param string $post_type Post type slug.
+	 * @param array  $context   Optional MCP auth context containing 'scopes'.
 	 * @return bool
 	 */
-	private static function can_read_post_object( $post ) {
+	public static function is_blocked_or_restricted_post_type( $post_type, $context = array() ) {
+		return is_wp_error( self::assert_post_type_allowed( $post_type, $context ) );
+	}
+
+	/**
+	 * Check whether the current user may read a post object via MCP content tools.
+	 *
+	 * @param mixed $post    Post object.
+	 * @param array $context Optional MCP auth context.
+	 * @return bool
+	 */
+	private static function can_read_post_object( $post, $context = array() ) {
 		if ( ! is_object( $post ) || empty( $post->ID ) ) {
 			return false;
 		}
-		if ( self::is_blocked_post_type( (string) ( $post->post_type ?? '' ) ) ) {
+		if ( self::is_blocked_or_restricted_post_type( (string) ( $post->post_type ?? '' ), $context ) ) {
 			return false;
 		}
 		$is_public_readable = is_post_type_viewable( $post->post_type )
@@ -356,12 +425,14 @@ class Tools_Core_Content implements Tool_Provider {
 	 * Tool: list_posts.
 	 *
 	 * @param array $args Args.
+	 * @param array $auth Optional MCP auth context.
 	 * @return array|\WP_Error
 	 */
-	public function tool_list_posts( $args ) {
+	public function tool_list_posts( $args, $auth = array() ) {
 		$post_type = sanitize_key( Security::string_arg( $args['post_type'] ?? 'post', '' ) );
-		if ( self::is_blocked_post_type( $post_type ) ) {
-			return new \WP_Error( 'invalid_post_type', __( 'This post type is not accessible via list_posts.', 'praisonai-mcp' ) );
+		$allowed   = self::assert_post_type_allowed( $post_type, is_array( $auth ) ? $auth : array() );
+		if ( is_wp_error( $allowed ) ) {
+			return $allowed;
 		}
 		$pto = get_post_type_object( $post_type );
 		if ( ! $pto ) {
@@ -398,7 +469,7 @@ class Tools_Core_Content implements Tool_Provider {
 		$posts = get_posts( $query_args );
 		$items = array();
 		foreach ( $posts as $post ) {
-			if ( ! self::can_read_post_object( $post ) ) {
+			if ( ! self::can_read_post_object( $post, is_array( $auth ) ? $auth : array() ) ) {
 				continue;
 			}
 			$items[] = array(
@@ -424,9 +495,10 @@ class Tools_Core_Content implements Tool_Provider {
 	 * Tool: get_post.
 	 *
 	 * @param array $args Args.
+	 * @param array $auth Optional MCP auth context.
 	 * @return array|\WP_Error
 	 */
-	public function tool_get_post( $args ) {
+	public function tool_get_post( $args, $auth = array() ) {
 		$post_id = Security::strict_int( $args['post_id'] ?? null );
 		if ( null === $post_id || $post_id < 1 ) {
 			return new \WP_Error( 'invalid_param', __( 'post_id must be a positive integer.', 'praisonai-mcp' ) );
@@ -435,10 +507,11 @@ class Tools_Core_Content implements Tool_Provider {
 		if ( ! $post ) {
 			return new \WP_Error( 'not_found', __( 'Post not found.', 'praisonai-mcp' ) );
 		}
-		if ( self::is_blocked_post_type( (string) $post->post_type ) ) {
-			return new \WP_Error( 'invalid_post_type', __( 'This post type is not accessible via get_post.', 'praisonai-mcp' ) );
+		$allowed = self::assert_post_type_allowed( (string) $post->post_type, is_array( $auth ) ? $auth : array() );
+		if ( is_wp_error( $allowed ) ) {
+			return $allowed;
 		}
-		if ( ! self::can_read_post_object( $post ) ) {
+		if ( ! self::can_read_post_object( $post, is_array( $auth ) ? $auth : array() ) ) {
 			return new \WP_Error( 'forbidden', __( 'You do not have permission to view this post.', 'praisonai-mcp' ) );
 		}
 
@@ -461,12 +534,14 @@ class Tools_Core_Content implements Tool_Provider {
 	 * Tool: create_post.
 	 *
 	 * @param array $args Args.
+	 * @param array $auth Optional MCP auth context.
 	 * @return array|\WP_Error
 	 */
-	public function tool_create_post( $args ) {
+	public function tool_create_post( $args, $auth = array() ) {
 		$post_type = sanitize_key( Security::string_arg( $args['post_type'] ?? 'post', '' ) );
-		if ( self::is_blocked_post_type( $post_type ) ) {
-			return new \WP_Error( 'invalid_post_type', __( 'Creating this internal post type is not permitted.', 'praisonai-mcp' ) );
+		$allowed   = self::assert_post_type_allowed( $post_type, is_array( $auth ) ? $auth : array() );
+		if ( is_wp_error( $allowed ) ) {
+			return $allowed;
 		}
 		$pto = get_post_type_object( $post_type );
 		if ( ! $pto ) {
@@ -552,9 +627,10 @@ class Tools_Core_Content implements Tool_Provider {
 	 * Tool: update_post (captures 72h snapshot).
 	 *
 	 * @param array $args Args.
+	 * @param array $auth Optional MCP auth context.
 	 * @return array|\WP_Error
 	 */
-	public function tool_update_post( $args ) {
+	public function tool_update_post( $args, $auth = array() ) {
 		$post_id = Security::strict_int( $args['post_id'] ?? null );
 		if ( null === $post_id || $post_id < 1 ) {
 			return new \WP_Error( 'invalid_param', __( 'post_id must be a positive integer.', 'praisonai-mcp' ) );
@@ -563,8 +639,9 @@ class Tools_Core_Content implements Tool_Provider {
 		if ( ! $post ) {
 			return new \WP_Error( 'not_found', __( 'Post not found.', 'praisonai-mcp' ) );
 		}
-		if ( self::is_blocked_post_type( (string) $post->post_type ) ) {
-			return new \WP_Error( 'invalid_post_type', __( 'Updating this internal post type is not permitted.', 'praisonai-mcp' ) );
+		$allowed = self::assert_post_type_allowed( (string) $post->post_type, is_array( $auth ) ? $auth : array() );
+		if ( is_wp_error( $allowed ) ) {
+			return $allowed;
 		}
 		if ( ! current_user_can( 'edit_post', $post_id ) ) {
 			return new \WP_Error( 'forbidden', __( 'You do not have permission to edit this post.', 'praisonai-mcp' ) );
@@ -628,9 +705,10 @@ class Tools_Core_Content implements Tool_Provider {
 	 * Tool: delete_post (captures 72h snapshot).
 	 *
 	 * @param array $args Args.
+	 * @param array $auth Optional MCP auth context.
 	 * @return array|\WP_Error
 	 */
-	public function tool_delete_post( $args ) {
+	public function tool_delete_post( $args, $auth = array() ) {
 		$post_id = Security::strict_int( $args['post_id'] ?? null );
 		if ( null === $post_id || $post_id < 1 ) {
 			return new \WP_Error( 'invalid_param', __( 'post_id must be a positive integer.', 'praisonai-mcp' ) );
@@ -639,8 +717,9 @@ class Tools_Core_Content implements Tool_Provider {
 		if ( ! $post ) {
 			return new \WP_Error( 'not_found', __( 'Post not found.', 'praisonai-mcp' ) );
 		}
-		if ( self::is_blocked_post_type( (string) $post->post_type ) ) {
-			return new \WP_Error( 'invalid_post_type', __( 'Deleting this internal post type is not permitted.', 'praisonai-mcp' ) );
+		$allowed = self::assert_post_type_allowed( (string) $post->post_type, is_array( $auth ) ? $auth : array() );
+		if ( is_wp_error( $allowed ) ) {
+			return $allowed;
 		}
 		if ( ! current_user_can( 'delete_post', $post_id ) ) {
 			return new \WP_Error( 'forbidden', __( 'You do not have permission to delete this post.', 'praisonai-mcp' ) );
@@ -689,9 +768,10 @@ class Tools_Core_Content implements Tool_Provider {
 	 * Tool: create_preview_link (HMAC-signed time-limited preview link).
 	 *
 	 * @param array $args Args.
+	 * @param array $auth Optional MCP auth context.
 	 * @return array|\WP_Error
 	 */
-	public function tool_create_preview_link( $args ) {
+	public function tool_create_preview_link( $args, $auth = array() ) {
 		$post_id = Security::strict_int( $args['post_id'] ?? null );
 		if ( null === $post_id || $post_id < 1 ) {
 			return new \WP_Error( 'invalid_param', __( 'post_id must be a positive integer.', 'praisonai-mcp' ) );
@@ -699,6 +779,10 @@ class Tools_Core_Content implements Tool_Provider {
 		$post = get_post( $post_id );
 		if ( ! $post ) {
 			return new \WP_Error( 'not_found', __( 'Post not found.', 'praisonai-mcp' ) );
+		}
+		$allowed = self::assert_post_type_allowed( (string) $post->post_type, is_array( $auth ) ? $auth : array() );
+		if ( is_wp_error( $allowed ) ) {
+			return $allowed;
 		}
 		if ( ! current_user_can( 'edit_post', $post_id ) ) {
 			return new \WP_Error( 'forbidden', __( 'Permission denied.', 'praisonai-mcp' ) );
@@ -774,7 +858,7 @@ class Tools_Core_Content implements Tool_Provider {
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Authenticated via HMAC-SHA256 signed expiring token.
 		$exp_raw = ( isset( $_GET['praisonai_preview_exp'] ) && is_scalar( $_GET['praisonai_preview_exp'] ) ) ? Security::strict_int( sanitize_text_field( wp_unslash( $_GET['praisonai_preview_exp'] ) ) ) : null;
 		$exp     = ( null !== $exp_raw && $exp_raw > 0 ) ? $exp_raw : 0;
-		// phpcs:ignore WordPress.Security.NonceVerification.Recommended
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Authenticated via HMAC-SHA256 signed expiring preview token.
 		$sig = ( isset( $_GET['praisonai_preview_sig'] ) && is_scalar( $_GET['praisonai_preview_sig'] ) ) ? sanitize_text_field( wp_unslash( $_GET['praisonai_preview_sig'] ) ) : '';
 
 		if (
@@ -880,9 +964,10 @@ class Tools_Core_Content implements Tool_Provider {
 	 * Tool: get_post_meta.
 	 *
 	 * @param array $args Args.
+	 * @param array $auth Optional MCP auth context.
 	 * @return array|\WP_Error
 	 */
-	public function tool_get_post_meta( $args ) {
+	public function tool_get_post_meta( $args, $auth = array() ) {
 		$post_id = Security::strict_int( $args['post_id'] ?? null );
 		if ( null === $post_id || $post_id < 1 ) {
 			return new \WP_Error( 'invalid_param', __( 'post_id must be a positive integer.', 'praisonai-mcp' ) );
@@ -891,7 +976,11 @@ class Tools_Core_Content implements Tool_Provider {
 		if ( ! $post ) {
 			return new \WP_Error( 'not_found', __( 'Post not found.', 'praisonai-mcp' ) );
 		}
-		if ( ! self::can_read_post_object( $post ) || ! current_user_can( 'edit_post', $post_id ) ) {
+		$allowed = self::assert_post_type_allowed( (string) $post->post_type, is_array( $auth ) ? $auth : array() );
+		if ( is_wp_error( $allowed ) ) {
+			return $allowed;
+		}
+		if ( ! self::can_read_post_object( $post, is_array( $auth ) ? $auth : array() ) || ! current_user_can( 'edit_post', $post_id ) ) {
 			return new \WP_Error( 'forbidden', __( 'Permission denied.', 'praisonai-mcp' ) );
 		}
 
@@ -933,9 +1022,10 @@ class Tools_Core_Content implements Tool_Provider {
 	 * Tool: update_post_meta.
 	 *
 	 * @param array $args Args.
+	 * @param array $auth Optional MCP auth context.
 	 * @return array|\WP_Error
 	 */
-	public function tool_update_post_meta( $args ) {
+	public function tool_update_post_meta( $args, $auth = array() ) {
 		$post_id = Security::strict_int( $args['post_id'] ?? null );
 		if ( null === $post_id || $post_id < 1 ) {
 			return new \WP_Error( 'invalid_param', __( 'post_id must be a positive integer.', 'praisonai-mcp' ) );
@@ -952,8 +1042,9 @@ class Tools_Core_Content implements Tool_Provider {
 		if ( ! $post ) {
 			return new \WP_Error( 'not_found', __( 'Post not found.', 'praisonai-mcp' ) );
 		}
-		if ( self::is_blocked_post_type( (string) $post->post_type ) ) {
-			return new \WP_Error( 'invalid_post_type', __( 'Modifying meta on this internal post type is blocked.', 'praisonai-mcp' ) );
+		$allowed = self::assert_post_type_allowed( (string) $post->post_type, is_array( $auth ) ? $auth : array() );
+		if ( is_wp_error( $allowed ) ) {
+			return $allowed;
 		}
 		if ( ! current_user_can( 'edit_post', $post_id ) ) {
 			return new \WP_Error( 'forbidden', __( 'Permission denied.', 'praisonai-mcp' ) );
@@ -1033,12 +1124,20 @@ class Tools_Core_Content implements Tool_Provider {
 	 * Tool: list_post_revisions.
 	 *
 	 * @param array $args Args.
+	 * @param array $auth Optional MCP auth context.
 	 * @return array|\WP_Error
 	 */
-	public function tool_list_post_revisions( $args ) {
+	public function tool_list_post_revisions( $args, $auth = array() ) {
 		$post_id = Security::strict_int( $args['post_id'] ?? null );
 		if ( null === $post_id || $post_id < 1 ) {
 			return new \WP_Error( 'invalid_param', __( 'post_id must be a positive integer.', 'praisonai-mcp' ) );
+		}
+		$post = get_post( $post_id );
+		if ( $post ) {
+			$allowed = self::assert_post_type_allowed( (string) $post->post_type, is_array( $auth ) ? $auth : array() );
+			if ( is_wp_error( $allowed ) ) {
+				return $allowed;
+			}
 		}
 		if ( ! current_user_can( 'edit_post', $post_id ) ) {
 			return new \WP_Error( 'forbidden', __( 'Permission denied or invalid post ID.', 'praisonai-mcp' ) );
@@ -1065,9 +1164,10 @@ class Tools_Core_Content implements Tool_Provider {
 	 * Tool: restore_post_revision.
 	 *
 	 * @param array $args Args.
+	 * @param array $auth Optional MCP auth context.
 	 * @return array|\WP_Error
 	 */
-	public function tool_restore_post_revision( $args ) {
+	public function tool_restore_post_revision( $args, $auth = array() ) {
 		$rev_id = Security::strict_int( $args['revision_id'] ?? null );
 		if ( null === $rev_id || $rev_id < 1 ) {
 			return new \WP_Error( 'invalid_param', __( 'revision_id must be a positive integer.', 'praisonai-mcp' ) );
@@ -1080,6 +1180,10 @@ class Tools_Core_Content implements Tool_Provider {
 		$parent_post = get_post( $parent_id );
 		if ( ! $parent_post ) {
 			return new \WP_Error( 'not_found', __( 'Parent post not found.', 'praisonai-mcp' ) );
+		}
+		$allowed = self::assert_post_type_allowed( (string) $parent_post->post_type, is_array( $auth ) ? $auth : array() );
+		if ( is_wp_error( $allowed ) ) {
+			return $allowed;
 		}
 		if ( ! current_user_can( 'edit_post', $parent_id ) ) {
 			return new \WP_Error( 'forbidden', __( 'Permission denied.', 'praisonai-mcp' ) );
@@ -1190,7 +1294,8 @@ class Tools_Core_Content implements Tool_Provider {
 		}
 
 		$tmp_file = wp_tempnam( 'pmcp_upload' );
-		if ( ! $tmp_file || false === file_put_contents( $tmp_file, $body ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+		// phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- Staging downloaded media bytes into a wp_tempnam() temporary file for media_handle_sideload().
+		if ( ! $tmp_file || false === file_put_contents( $tmp_file, $body ) ) {
 			if ( $tmp_file && file_exists( $tmp_file ) ) {
 				wp_delete_file( $tmp_file );
 			}

@@ -127,6 +127,9 @@ class Admin {
 			);
 		}
 
+		$site_name_raw = (string) get_bloginfo( 'name' );
+		$current_login = (string) wp_get_current_user()->user_login;
+
 		wp_localize_script(
 			'praisonai-mcp-admin',
 			'praisonaiMcpAdmin',
@@ -136,9 +139,9 @@ class Admin {
 				'diagnosticsUrl' => rest_url( PRAISONAI_MCP_REST_NAMESPACE . '/diagnostics' ),
 				'oauthPrmUrl'    => home_url( '/.well-known/oauth-protected-resource' ),
 				'oauthAsmUrl'    => home_url( '/.well-known/oauth-authorization-server' ),
-				'siteName'       => sanitize_title( get_bloginfo( 'name' ) ?: 'wordpress' ),
-				'siteTitle'      => get_bloginfo( 'name' ) ?: 'WordPress',
-				'currentUser'    => wp_get_current_user()->user_login ?: 'admin',
+				'siteName'       => sanitize_title( '' !== $site_name_raw ? $site_name_raw : 'wordpress' ),
+				'siteTitle'      => '' !== $site_name_raw ? $site_name_raw : 'WordPress',
+				'currentUser'    => '' !== $current_login ? $current_login : 'admin',
 				'ajaxNonce'      => wp_create_nonce( 'praisonai_mcp_admin_ajax' ),
 				'restNonce'      => wp_create_nonce( 'wp_rest' ),
 				'tools'          => $tools_for_js,
@@ -219,8 +222,8 @@ class Admin {
 			'WPGraphQL'                   => class_exists( 'WPGraphQL' ),
 		);
 
-		// phpcs:ignore WordPress.Security.NonceVerification.Recommended
-		$active_tab = sanitize_key( wp_unslash( $_GET['tab'] ?? 'overview' ) );
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only admin tab selector.
+		$active_tab = isset( $_GET['tab'] ) && is_scalar( $_GET['tab'] ) ? sanitize_key( wp_unslash( (string) $_GET['tab'] ) ) : 'overview';
 		$valid_tabs = array( 'overview', 'tools', 'agents', 'security', 'approvals', 'snapshots', 'audit', 'playground' );
 		if ( ! in_array( $active_tab, $valid_tabs, true ) ) {
 			$active_tab = 'overview';
@@ -247,16 +250,22 @@ class Admin {
 		}
 
 		// phpcs:disable WordPress.Security.NonceVerification.Recommended -- OAuth 2.1 GET authorization request parameters from external clients; POST consent submission verifies check_admin_referer().
-		$raw_redirect_uri = sanitize_text_field( wp_unslash( (string) ( $_GET['redirect_uri'] ?? '' ) ) );
-		$params           = array(
-			'client_id'             => sanitize_text_field( wp_unslash( $_GET['client_id'] ?? '' ) ),
+		$raw_redirect_uri   = isset( $_GET['redirect_uri'] ) && is_scalar( $_GET['redirect_uri'] ) ? sanitize_text_field( wp_unslash( (string) $_GET['redirect_uri'] ) ) : '';
+		$submitted_resource = isset( $_GET['resource'] ) && is_scalar( $_GET['resource'] ) ? sanitize_text_field( wp_unslash( (string) $_GET['resource'] ) ) : '';
+		$canonical_resource = esc_url_raw( rest_url( PRAISONAI_MCP_REST_NAMESPACE . '/mcp' ) );
+		$sanitized_resource = '' !== $submitted_resource ? esc_url_raw( $submitted_resource ) : $canonical_resource;
+		if ( '' !== $submitted_resource && '' === $sanitized_resource ) {
+			wp_die( esc_html__( 'Invalid RFC 8707 resource indicator. Must match this MCP server endpoint.', 'praisonai-mcp' ), 400 );
+		}
+		$params = array(
+			'client_id'             => isset( $_GET['client_id'] ) && is_scalar( $_GET['client_id'] ) ? sanitize_text_field( wp_unslash( (string) $_GET['client_id'] ) ) : '',
 			'redirect_uri'          => OAuth_Server::sanitize_redirect_uri( $raw_redirect_uri ),
-			'response_type'         => sanitize_text_field( wp_unslash( $_GET['response_type'] ?? 'code' ) ),
-			'scope'                 => sanitize_text_field( wp_unslash( $_GET['scope'] ?? 'mcp:read mcp:write' ) ),
-			'state'                 => sanitize_text_field( wp_unslash( $_GET['state'] ?? '' ) ),
-			'code_challenge'        => sanitize_text_field( wp_unslash( $_GET['code_challenge'] ?? '' ) ),
-			'code_challenge_method' => sanitize_text_field( wp_unslash( $_GET['code_challenge_method'] ?? '' ) ),
-			'resource'              => esc_url_raw( wp_unslash( $_GET['resource'] ?? rest_url( PRAISONAI_MCP_REST_NAMESPACE . '/mcp' ) ) ),
+			'response_type'         => isset( $_GET['response_type'] ) && is_scalar( $_GET['response_type'] ) ? sanitize_text_field( wp_unslash( (string) $_GET['response_type'] ) ) : 'code',
+			'scope'                 => isset( $_GET['scope'] ) && is_scalar( $_GET['scope'] ) ? sanitize_text_field( wp_unslash( (string) $_GET['scope'] ) ) : 'mcp:read mcp:write',
+			'state'                 => isset( $_GET['state'] ) && is_scalar( $_GET['state'] ) ? sanitize_text_field( wp_unslash( (string) $_GET['state'] ) ) : '',
+			'code_challenge'        => isset( $_GET['code_challenge'] ) && is_scalar( $_GET['code_challenge'] ) ? sanitize_text_field( wp_unslash( (string) $_GET['code_challenge'] ) ) : '',
+			'code_challenge_method' => isset( $_GET['code_challenge_method'] ) && is_scalar( $_GET['code_challenge_method'] ) ? sanitize_text_field( wp_unslash( (string) $_GET['code_challenge_method'] ) ) : '',
+			'resource'              => $sanitized_resource,
 		);
 		// phpcs:enable WordPress.Security.NonceVerification.Recommended
 
@@ -318,7 +327,7 @@ class Admin {
 					<input type="hidden" name="state" value="<?php echo esc_attr( $params['state'] ); ?>" />
 					<input type="hidden" name="code_challenge" value="<?php echo esc_attr( $params['code_challenge'] ); ?>" />
 					<input type="hidden" name="code_challenge_method" value="<?php echo esc_attr( $params['code_challenge_method'] ); ?>" />
-					<input type="hidden" name="resource" value="<?php echo esc_attr( $params['resource'] ); ?>" />
+					<input type="hidden" name="resource" value="<?php echo esc_attr( $canonical_resource ); ?>" />
 
 					<div class="pmcp-actions-row">
 						<button type="submit" name="decision" value="deny" class="button button-secondary"><?php esc_html_e( 'Deny', 'praisonai-mcp' ); ?></button>
@@ -372,31 +381,31 @@ class Admin {
 			$new[ $key ] = ! empty( $_POST[ $key ] );
 		}
 
-		$new['rate_limit_rpm']              = max( 1, min( 10000, absint( $_POST['rate_limit_rpm'] ?? ( $new['rate_limit_rpm'] ?? 60 ) ) ) );
-		$new['brute_force_max_attempts']    = max( 3, min( 100, absint( $_POST['brute_force_max_attempts'] ?? ( $new['brute_force_max_attempts'] ?? 10 ) ) ) );
-		$new['brute_force_lockout_minutes'] = max( 1, min( 1440, absint( $_POST['brute_force_lockout_minutes'] ?? ( $new['brute_force_lockout_minutes'] ?? 15 ) ) ) );
-		$new['max_request_bytes']           = max( 16384, min( 5242880, absint( $_POST['max_request_bytes'] ?? ( $new['max_request_bytes'] ?? 524288 ) ) ) );
-		if ( isset( $_POST['access_token_ttl'] ) ) {
-			$new['access_token_ttl'] = max( 300, min( 86400, absint( $_POST['access_token_ttl'] ) ) );
+		$new['rate_limit_rpm']              = max( 1, min( 10000, isset( $_POST['rate_limit_rpm'] ) && is_scalar( $_POST['rate_limit_rpm'] ) ? absint( wp_unslash( (string) $_POST['rate_limit_rpm'] ) ) : absint( $new['rate_limit_rpm'] ?? 60 ) ) );
+		$new['brute_force_max_attempts']    = max( 3, min( 100, isset( $_POST['brute_force_max_attempts'] ) && is_scalar( $_POST['brute_force_max_attempts'] ) ? absint( wp_unslash( (string) $_POST['brute_force_max_attempts'] ) ) : absint( $new['brute_force_max_attempts'] ?? 10 ) ) );
+		$new['brute_force_lockout_minutes'] = max( 1, min( 1440, isset( $_POST['brute_force_lockout_minutes'] ) && is_scalar( $_POST['brute_force_lockout_minutes'] ) ? absint( wp_unslash( (string) $_POST['brute_force_lockout_minutes'] ) ) : absint( $new['brute_force_lockout_minutes'] ?? 15 ) ) );
+		$new['max_request_bytes']           = max( 16384, min( 5242880, isset( $_POST['max_request_bytes'] ) && is_scalar( $_POST['max_request_bytes'] ) ? absint( wp_unslash( (string) $_POST['max_request_bytes'] ) ) : absint( $new['max_request_bytes'] ?? 524288 ) ) );
+		if ( isset( $_POST['access_token_ttl'] ) && is_scalar( $_POST['access_token_ttl'] ) ) {
+			$new['access_token_ttl'] = max( 300, min( 86400, absint( wp_unslash( (string) $_POST['access_token_ttl'] ) ) ) );
 		}
-		if ( isset( $_POST['refresh_token_ttl'] ) ) {
-			$new['refresh_token_ttl'] = max( 3600, min( 31536000, absint( $_POST['refresh_token_ttl'] ) ) );
+		if ( isset( $_POST['refresh_token_ttl'] ) && is_scalar( $_POST['refresh_token_ttl'] ) ) {
+			$new['refresh_token_ttl'] = max( 3600, min( 31536000, absint( wp_unslash( (string) $_POST['refresh_token_ttl'] ) ) ) );
 		}
-		if ( isset( $_POST['rate_limit_burst'] ) ) {
-			$new['rate_limit_burst'] = max( 1, min( 1000, absint( $_POST['rate_limit_burst'] ) ) );
+		if ( isset( $_POST['rate_limit_burst'] ) && is_scalar( $_POST['rate_limit_burst'] ) ) {
+			$new['rate_limit_burst'] = max( 1, min( 1000, absint( wp_unslash( (string) $_POST['rate_limit_burst'] ) ) ) );
 		}
-		$new['hitl_expiry_hours']        = max( 1, min( 168, absint( $_POST['hitl_expiry_hours'] ?? ( $new['hitl_expiry_hours'] ?? 24 ) ) ) );
-		$new['snapshot_retention_hours'] = max( 1, min( 720, absint( $_POST['snapshot_retention_hours'] ?? ( $new['snapshot_retention_hours'] ?? 72 ) ) ) );
-		$new['audit_retention_days']     = max( 1, min( 365, absint( $_POST['audit_retention_days'] ?? ( $new['audit_retention_days'] ?? 30 ) ) ) );
+		$new['hitl_expiry_hours']        = max( 1, min( 168, isset( $_POST['hitl_expiry_hours'] ) && is_scalar( $_POST['hitl_expiry_hours'] ) ? absint( wp_unslash( (string) $_POST['hitl_expiry_hours'] ) ) : absint( $new['hitl_expiry_hours'] ?? 24 ) ) );
+		$new['snapshot_retention_hours'] = max( 1, min( 720, isset( $_POST['snapshot_retention_hours'] ) && is_scalar( $_POST['snapshot_retention_hours'] ) ? absint( wp_unslash( (string) $_POST['snapshot_retention_hours'] ) ) : absint( $new['snapshot_retention_hours'] ?? 72 ) ) );
+		$new['audit_retention_days']     = max( 1, min( 365, isset( $_POST['audit_retention_days'] ) && is_scalar( $_POST['audit_retention_days'] ) ? absint( wp_unslash( (string) $_POST['audit_retention_days'] ) ) : absint( $new['audit_retention_days'] ?? 30 ) ) );
 
-		$guard_mode               = sanitize_key( wp_unslash( $_POST['prompt_guard_mode'] ?? 'block' ) );
+		$guard_mode               = isset( $_POST['prompt_guard_mode'] ) && is_scalar( $_POST['prompt_guard_mode'] ) ? sanitize_key( wp_unslash( (string) $_POST['prompt_guard_mode'] ) ) : 'block';
 		$new['prompt_guard_mode'] = in_array( $guard_mode, array( 'block', 'warn', 'off' ), true ) ? $guard_mode : 'block';
 
-		$new['ip_allowlist']             = sanitize_textarea_field( wp_unslash( $_POST['ip_allowlist'] ?? '' ) );
-		$new['ip_denylist']              = sanitize_textarea_field( wp_unslash( $_POST['ip_denylist'] ?? '' ) );
-		$new['cors_allowed_origins']     = sanitize_textarea_field( wp_unslash( $_POST['cors_allowed_origins'] ?? '' ) );
-		$new['brand_guidelines']         = sanitize_textarea_field( wp_unslash( $_POST['brand_guidelines'] ?? '' ) );
-		$new['governed_rest_namespaces'] = sanitize_text_field( wp_unslash( $_POST['governed_rest_namespaces'] ?? 'wp/v2' ) );
+		$new['ip_allowlist']             = isset( $_POST['ip_allowlist'] ) && is_scalar( $_POST['ip_allowlist'] ) ? sanitize_textarea_field( wp_unslash( (string) $_POST['ip_allowlist'] ) ) : '';
+		$new['ip_denylist']              = isset( $_POST['ip_denylist'] ) && is_scalar( $_POST['ip_denylist'] ) ? sanitize_textarea_field( wp_unslash( (string) $_POST['ip_denylist'] ) ) : '';
+		$new['cors_allowed_origins']     = isset( $_POST['cors_allowed_origins'] ) && is_scalar( $_POST['cors_allowed_origins'] ) ? sanitize_textarea_field( wp_unslash( (string) $_POST['cors_allowed_origins'] ) ) : '';
+		$new['brand_guidelines']         = isset( $_POST['brand_guidelines'] ) && is_scalar( $_POST['brand_guidelines'] ) ? sanitize_textarea_field( wp_unslash( (string) $_POST['brand_guidelines'] ) ) : '';
+		$new['governed_rest_namespaces'] = isset( $_POST['governed_rest_namespaces'] ) && is_scalar( $_POST['governed_rest_namespaces'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['governed_rest_namespaces'] ) ) : 'wp/v2';
 
 		// Governed REST proxy is strictly read-only GET.
 		$new['governed_rest_methods'] = array( 'GET' );
@@ -522,9 +531,9 @@ class Admin {
 			wp_send_json_error( array( 'message' => __( 'Forbidden.', 'praisonai-mcp' ) ), 403 );
 		}
 
-		$label  = sanitize_text_field( wp_unslash( $_POST['label'] ?? 'MCP Agent Token' ) );
-		$scopes = sanitize_text_field( wp_unslash( $_POST['scopes'] ?? 'mcp:read mcp:write mcp:seo' ) );
-		$days   = absint( $_POST['days'] ?? 90 );
+		$label  = isset( $_POST['label'] ) && is_scalar( $_POST['label'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['label'] ) ) : 'MCP Agent Token';
+		$scopes = isset( $_POST['scopes'] ) && is_scalar( $_POST['scopes'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['scopes'] ) ) : 'mcp:read mcp:write mcp:seo';
+		$days   = isset( $_POST['days'] ) && is_scalar( $_POST['days'] ) ? absint( wp_unslash( (string) $_POST['days'] ) ) : 90;
 
 		$res = OAuth_Server::create_personal_access_token( get_current_user_id(), $label, $scopes, $days );
 		if ( is_wp_error( $res ) ) {
@@ -541,7 +550,7 @@ class Admin {
 		if ( ! current_user_can( 'manage_options' ) ) {
 			wp_send_json_error( array( 'message' => __( 'Forbidden.', 'praisonai-mcp' ) ), 403 );
 		}
-		$token_id = absint( $_POST['token_id'] ?? 0 );
+		$token_id = isset( $_POST['token_id'] ) && is_scalar( $_POST['token_id'] ) ? absint( wp_unslash( (string) $_POST['token_id'] ) ) : 0;
 		OAuth_Server::revoke_token_by_id( $token_id );
 		wp_send_json_success( array( 'revoked' => true ) );
 	}
@@ -554,7 +563,7 @@ class Admin {
 		if ( ! current_user_can( 'manage_options' ) ) {
 			wp_send_json_error( array( 'message' => __( 'Forbidden.', 'praisonai-mcp' ) ), 403 );
 		}
-		$client_id = sanitize_text_field( wp_unslash( $_POST['client_id'] ?? '' ) );
+		$client_id = isset( $_POST['client_id'] ) && is_scalar( $_POST['client_id'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['client_id'] ) ) : '';
 		OAuth_Server::revoke_client( $client_id );
 		wp_send_json_success( array( 'revoked' => true ) );
 	}
@@ -567,9 +576,9 @@ class Admin {
 		if ( ! current_user_can( 'manage_options' ) ) {
 			wp_send_json_error( array( 'message' => __( 'Forbidden.', 'praisonai-mcp' ) ), 403 );
 		}
-		$uuid     = sanitize_text_field( wp_unslash( $_POST['approval_id'] ?? '' ) );
-		$decision = sanitize_key( wp_unslash( $_POST['decision'] ?? '' ) );
-		$note     = sanitize_text_field( wp_unslash( $_POST['note'] ?? '' ) );
+		$uuid     = isset( $_POST['approval_id'] ) && is_scalar( $_POST['approval_id'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['approval_id'] ) ) : '';
+		$decision = isset( $_POST['decision'] ) && is_scalar( $_POST['decision'] ) ? sanitize_key( wp_unslash( (string) $_POST['decision'] ) ) : '';
+		$note     = isset( $_POST['note'] ) && is_scalar( $_POST['note'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['note'] ) ) : '';
 
 		if ( ! in_array( $decision, array( 'approve', 'reject' ), true ) ) {
 			wp_send_json_error( array( 'message' => __( 'Invalid approval decision.', 'praisonai-mcp' ) ), 400 );
@@ -593,7 +602,7 @@ class Admin {
 		if ( ! current_user_can( 'manage_options' ) ) {
 			wp_send_json_error( array( 'message' => __( 'Forbidden.', 'praisonai-mcp' ) ), 403 );
 		}
-		$uuid = sanitize_text_field( wp_unslash( $_POST['snapshot_uuid'] ?? '' ) );
+		$uuid = isset( $_POST['snapshot_uuid'] ) && is_scalar( $_POST['snapshot_uuid'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['snapshot_uuid'] ) ) : '';
 		$res  = Snapshots::restore( $uuid, get_current_user_id() );
 		if ( is_wp_error( $res ) ) {
 			wp_send_json_error( array( 'message' => $res->get_error_message() ), 400 );

@@ -91,7 +91,7 @@ class Snapshots {
 			$table,
 			array(
 				'snapshot_uuid' => Security::generate_uuid(),
-				'user_id'       => absint( $user_id ?: get_current_user_id() ),
+				'user_id'       => absint( $user_id ? $user_id : get_current_user_id() ),
 				'tool_name'     => sanitize_text_field( $tool_name ),
 				'entity_type'   => sanitize_key( $entity_type ),
 				'entity_id'     => sanitize_text_field( $entity_id ),
@@ -228,10 +228,18 @@ class Snapshots {
 		$orig_post_id   = 0;
 
 		if ( 'post' === $row['entity_type'] ) {
-			$post_data    = isset( $state['post'] ) && is_array( $state['post'] ) ? $state['post'] : array();
-			$post_id      = absint( $post_data['ID'] ?? $row['entity_id'] );
-			$orig_post_id = $post_id;
-			$current_post = $post_id ? get_post( $post_id ) : null;
+			$post_data      = isset( $state['post'] ) && is_array( $state['post'] ) ? $state['post'] : array();
+			$post_id        = absint( $post_data['ID'] ?? $row['entity_id'] );
+			$orig_post_id   = $post_id;
+			$current_post   = $post_id ? get_post( $post_id ) : null;
+			$snap_post_type = sanitize_key( Security::string_arg( $post_data['post_type'] ?? ( $current_post ? $current_post->post_type : 'post' ), '' ) );
+
+			if ( in_array( $snap_post_type, array( 'product', 'product_variation' ), true ) && is_array( $auth ) ) {
+				$auth_scopes = (array) ( $auth['scopes'] ?? array() );
+				if ( ! in_array( 'mcp:woocommerce', $auth_scopes, true ) && ! in_array( 'mcp:admin', $auth_scopes, true ) ) {
+					return new \WP_Error( 'forbidden', __( 'The mcp:woocommerce scope is required to restore WooCommerce product snapshots.', 'praisonai-mcp' ) );
+				}
+			}
 
 			if ( $current_post ) {
 				if ( ! current_user_can( 'edit_post', $post_id ) && ! current_user_can( 'manage_options' ) ) {
@@ -422,7 +430,7 @@ class Snapshots {
 			$table,
 			array(
 				'restored_at' => current_time( 'mysql', true ),
-				'restored_by' => absint( $restored_by ?: get_current_user_id() ),
+				'restored_by' => absint( $restored_by ? $restored_by : get_current_user_id() ),
 			),
 			array( 'id' => (int) $row['id'] ),
 			array( '%s', '%d' ),

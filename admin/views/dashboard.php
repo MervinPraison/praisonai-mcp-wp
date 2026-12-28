@@ -124,7 +124,7 @@ $scope_presets = array(
 		</div>
 	</header>
 
-	<?php // phpcs:ignore WordPress.Security.NonceVerification.Recommended ?>
+	<?php // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only settings saved notice flag. ?>
 	<?php if ( ! empty( $_GET['saved'] ) ) : ?>
 		<div class="notice notice-success is-dismissible"><p><?php esc_html_e( 'PraisonAI MCP settings saved.', 'praisonai-mcp' ); ?></p></div>
 	<?php endif; ?>
@@ -641,7 +641,8 @@ $scope_presets = array(
 										<td><?php echo esc_html( $a['client_id'] . ' (#' . $a['user_id'] . ')' ); ?></td>
 										<td>
 											<?php
-											$hitl_args = json_decode( (string) $a['arguments_json'], true ) ?: array();
+											$decoded_hitl_args = json_decode( (string) $a['arguments_json'], true );
+											$hitl_args         = is_array( $decoded_hitl_args ) ? $decoded_hitl_args : array();
 											unset( $hitl_args['_pmcp_auth_scopes'] );
 											$hitl_json = wp_json_encode( $hitl_args, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT );
 											?>
@@ -656,7 +657,7 @@ $scope_presets = array(
 												<button type="button" class="button button-primary button-small" data-approval-action="approve" data-approval-id="<?php echo esc_attr( $a['approval_uuid'] ); ?>"><?php esc_html_e( 'Approve & Run', 'praisonai-mcp' ); ?></button>
 												<button type="button" class="button button-secondary button-small" data-approval-action="reject" data-approval-id="<?php echo esc_attr( $a['approval_uuid'] ); ?>"><?php esc_html_e( 'Reject', 'praisonai-mcp' ); ?></button>
 											<?php else : ?>
-												<span><?php echo esc_html( $a['reviewed_at'] ?: $a['expires_at'] ); ?></span>
+												<span><?php echo esc_html( ! empty( $a['reviewed_at'] ) ? $a['reviewed_at'] : $a['expires_at'] ); ?></span>
 											<?php endif; ?>
 										</td>
 									</tr>
@@ -736,13 +737,17 @@ $scope_presets = array(
 								<tr><td colspan="5"><?php esc_html_e( 'No MCP requests logged yet.', 'praisonai-mcp' ); ?></td></tr>
 							<?php else : ?>
 								<?php foreach ( $audit_logs as $log ) : ?>
+									<?php
+									$log_label = ! empty( $log['tool_name'] ) ? $log['tool_name'] : $log['method'];
+									$log_hash  = substr( (string) ( $log['entry_hash'] ?? '' ), 0, 12 );
+									?>
 									<tr>
 										<th scope="row"><?php echo esc_html( $log['created_at'] ); ?></th>
-										<td><code><?php echo esc_html( $log['tool_name'] ?: $log['method'] ); ?></code></td>
+										<td><code><?php echo esc_html( $log_label ); ?></code></td>
 										<td><?php echo esc_html( $log['client_id'] . ' (#' . $log['user_id'] . ')' ); ?></td>
 										<td><span class="pmcp-pill pmcp-pill--<?php echo esc_attr( $log['status'] ); ?>"><?php echo esc_html( strtoupper( $log['status'] ) ); ?></span></td>
 										<td>
-											<code><?php echo esc_html( substr( (string) ( $log['entry_hash'] ?? '' ), 0, 12 ) ?: '—' ); ?></code>
+											<code><?php echo esc_html( '' !== $log_hash ? $log_hash : '—' ); ?></code>
 											<span class="pmcp-cell-sub"><?php echo esc_html( $log['duration_ms'] . ' ms' ); ?></span>
 										</td>
 									</tr>

@@ -889,10 +889,30 @@ function pmcp_test_dispatch_rest( $request, $permission_cb, $handler_cb ) {
 }
 
 // Escaping, slashing & sanitization stubs (mirroring real WordPress core!).
+class PMCP_Test_WP_Die_Exception extends \RuntimeException {
+	public $http_status = 500;
+	public function __construct( $message = '', $status = 500 ) {
+		parent::__construct( (string) $message );
+		$this->http_status = (int) $status;
+	}
+}
+function wp_die( $message = '', $title = '', $args = array() ) {
+	$status = is_int( $title ) ? $title : ( is_array( $args ) && isset( $args['response'] ) ? (int) $args['response'] : 500 );
+	throw new PMCP_Test_WP_Die_Exception( (string) $message, $status );
+}
 function __( $t, $d = '' ) { return $t; }
 function esc_html__( $t, $d = '' ) { return $t; }
+function esc_html_e( $t, $d = '' ) { echo esc_html( $t ); }
 function esc_html( $t ) { return htmlspecialchars( (string) $t, ENT_QUOTES, 'UTF-8' ); }
 function esc_attr( $t ) { return htmlspecialchars( (string) $t, ENT_QUOTES, 'UTF-8' ); }
+function esc_url( $url, $protocols = null ) { return esc_attr( esc_url_raw( $url, $protocols ) ); }
+function wp_nonce_field( $action = -1, $name = '_wpnonce', $referer = true, $display = true ) {
+	$field = '<input type="hidden" name="' . esc_attr( $name ) . '" value="' . esc_attr( wp_create_nonce( $action ) ) . '" />';
+	if ( $display ) {
+		echo $field;
+	}
+	return $field;
+}
 
 /**
  * Faithful esc_url_raw() that strips disallowed schemes (cursor://, vscode://, claude://, javascript:)
@@ -997,6 +1017,13 @@ function wp_verify_nonce( $nonce, $action = -1 ) {
 // Multisite stubs.
 function is_multisite() { return ! empty( $GLOBALS['pmcp_test_multisite'] ); }
 function get_current_blog_id() { return (int) ( $GLOBALS['pmcp_test_blog_id'] ?? 1 ); }
+function is_main_site( $site_id = null ) {
+	$id = null === $site_id ? get_current_blog_id() : (int) $site_id;
+	return 1 === $id;
+}
+function wp_get_current_user() {
+	return $GLOBALS['pmcp_test_users'][ get_current_user_id() ] ?? new WP_User( 0, '', '', array(), array() );
+}
 function is_user_member_of_blog( $user_id = 0, $blog_id = 0 ) {
 	$uid = $user_id ? (int) $user_id : get_current_user_id();
 	if ( null === $GLOBALS['pmcp_test_blog_members'] ) {
@@ -1208,6 +1235,14 @@ function pmcp_test_post_type_registry() {
 				'delete_published_posts' => 'manage_options',
 			)
 		),
+		'wp_template'    => $make( 'wp_template', 'Templates', false, false, true, true, $post_caps ),
+		'wp_template_part' => $make( 'wp_template_part', 'Template Parts', false, false, true, true, $post_caps ),
+		'wp_block'       => $make( 'wp_block', 'Synced Patterns', false, false, true, true, $post_caps ),
+		'shop_order'     => $make( 'shop_order', 'Orders', false, false, true, false, $post_caps ),
+		'shop_order_refund' => $make( 'shop_order_refund', 'Refunds', false, false, false, false, $post_caps ),
+		'wpcf7_contact_form' => $make( 'wpcf7_contact_form', 'Contact Forms', false, false, true, false, $post_caps ),
+		'acf-field-group' => $make( 'acf-field-group', 'ACF Field Groups', false, false, true, false, $post_caps ),
+		'acf-field'      => $make( 'acf-field', 'ACF Fields', false, false, false, false, $post_caps ),
 		'user_request'   => $make(
 			'user_request',
 			'User Requests',
