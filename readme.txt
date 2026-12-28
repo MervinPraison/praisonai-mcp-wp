@@ -4,7 +4,7 @@ Tags: mcp, model context protocol, ai, oauth, woocommerce
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.0.6
+Stable tag: 1.0.7
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -97,6 +97,9 @@ Yes. `praisonai-mcp` automatically detects and integrates natively with `aiseo` 
 5. Interactive JSON-RPC 2.0 MCP Playground with Tool Picker and Dry-Run simulation.
 
 == Changelog ==
+
+= 1.0.7 =
+* **Strict OAuth & Admin Input Sanitization**: Sanitized OAuth `resource` (`sanitize_text_field()` + `esc_url_raw()`, storing only the validated canonical MCP endpoint URL), sanitized OAuth `redirect_uri` and RBAC `role_modes` early at input boundaries, and removed all `InputNotSanitized` PHPCS suppressions across the plugin.
 
 = 1.0.6 =
 * **Zero `__return_true` REST Routes**: Replaced `'__return_true'` callbacks on all 6 OAuth 2.1 discovery, authorization, registration, token, and revocation REST routes with dedicated `permission_callback` methods (`check_oauth_public_permissions()` and `check_dcr_permissions()`) enforcing server enabled state, OAuth 2.1 toggle, DCR toggle, and IP access rules before route handlers run.

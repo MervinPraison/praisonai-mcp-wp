@@ -1108,17 +1108,31 @@ class OAuth_Server {
 			);
 		}
 
-		$raw_scope    = Security::string_arg( $request->get_param( 'scope' ) );
-		$raw_resource = trim( Security::string_arg( $request->get_param( 'resource' ) ) );
-		$params       = array(
+		$raw_scope          = Security::string_arg( $request->get_param( 'scope' ) );
+		$submitted_resource = sanitize_text_field( Security::string_arg( $request->get_param( 'resource' ) ) );
+		$sanitized_resource = '' !== $submitted_resource ? esc_url_raw( $submitted_resource ) : '';
+		if ( '' !== $submitted_resource && '' === $sanitized_resource ) {
+			return Security::apply_security_headers(
+				new \WP_REST_Response(
+					array(
+						'error'             => 'invalid_target',
+						'error_description' => __( 'Invalid RFC 8707 resource indicator. Must match this MCP server endpoint.', 'praisonai-mcp' ),
+					),
+					400
+				),
+				array(),
+				$request
+			);
+		}
+		$params = array(
 			'client_id'             => sanitize_text_field( Security::string_arg( $request->get_param( 'client_id' ) ) ),
-			'redirect_uri'          => self::sanitize_redirect_uri( Security::string_arg( $request->get_param( 'redirect_uri' ) ) ),
+			'redirect_uri'          => self::sanitize_redirect_uri( sanitize_text_field( Security::string_arg( $request->get_param( 'redirect_uri' ) ) ) ),
 			'response_type'         => sanitize_text_field( Security::string_arg( $request->get_param( 'response_type' ) ) ),
 			'scope'                 => sanitize_text_field( '' !== $raw_scope ? $raw_scope : 'mcp:read mcp:write' ),
 			'state'                 => sanitize_text_field( Security::string_arg( $request->get_param( 'state' ) ) ),
 			'code_challenge'        => sanitize_text_field( Security::string_arg( $request->get_param( 'code_challenge' ) ) ),
 			'code_challenge_method' => sanitize_text_field( Security::string_arg( $request->get_param( 'code_challenge_method' ) ) ),
-			'resource'              => $raw_resource,
+			'resource'              => $sanitized_resource,
 		);
 
 		$settings     = Security::get_settings();
@@ -1362,17 +1376,21 @@ class OAuth_Server {
 
 		check_admin_referer( 'praisonai_mcp_oauth_consent_action', 'praisonai_mcp_oauth_nonce' );
 
-		$raw_post_resource = isset( $_POST['resource'] ) && is_scalar( $_POST['resource'] ) ? trim( (string) wp_unslash( $_POST['resource'] ) ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Validated by self::validate_authorize_resource().
-		$params            = array(
+		$submitted_resource = isset( $_POST['resource'] ) && is_scalar( $_POST['resource'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['resource'] ) ) : '';
+		$canonical_resource = esc_url_raw( rest_url( PRAISONAI_MCP_REST_NAMESPACE . '/mcp' ) );
+		$post_resource      = '' !== $submitted_resource ? esc_url_raw( $submitted_resource ) : $canonical_resource;
+		if ( '' !== $submitted_resource && '' === $post_resource ) {
+			wp_die( esc_html__( 'Invalid RFC 8707 resource indicator. Must match this MCP server endpoint.', 'praisonai-mcp' ), 400 );
+		}
+		$params = array(
 			'client_id'             => isset( $_POST['client_id'] ) && is_scalar( $_POST['client_id'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['client_id'] ) ) : '',
-			// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Strictly validated by self::sanitize_redirect_uri().
-			'redirect_uri'          => self::sanitize_redirect_uri( isset( $_POST['redirect_uri'] ) && is_scalar( $_POST['redirect_uri'] ) ? (string) wp_unslash( $_POST['redirect_uri'] ) : '' ),
+			'redirect_uri'          => self::sanitize_redirect_uri( isset( $_POST['redirect_uri'] ) && is_scalar( $_POST['redirect_uri'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['redirect_uri'] ) ) : '' ),
 			'response_type'         => 'code',
 			'scope'                 => isset( $_POST['scope'] ) && is_scalar( $_POST['scope'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['scope'] ) ) : 'mcp:read',
 			'state'                 => isset( $_POST['state'] ) && is_scalar( $_POST['state'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['state'] ) ) : '',
 			'code_challenge'        => isset( $_POST['code_challenge'] ) && is_scalar( $_POST['code_challenge'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['code_challenge'] ) ) : '',
 			'code_challenge_method' => isset( $_POST['code_challenge_method'] ) && is_scalar( $_POST['code_challenge_method'] ) ? sanitize_text_field( wp_unslash( (string) $_POST['code_challenge_method'] ) ) : '',
-			'resource'              => '' !== $raw_post_resource ? $raw_post_resource : rest_url( PRAISONAI_MCP_REST_NAMESPACE . '/mcp' ),
+			'resource'              => $post_resource,
 		);
 
 		$client = self::validate_authorize_params( $params );
@@ -1436,7 +1454,7 @@ class OAuth_Server {
 			$params['redirect_uri'],
 			$params['code_challenge'],
 			'S256',
-			$params['resource']
+			$canonical_resource
 		);
 
 		$redirect = add_query_arg(
@@ -1484,7 +1502,7 @@ class OAuth_Server {
 				'client_id'             => $client_id,
 				'user_id'               => absint( $user_id ),
 				'scopes'                => self::sanitize_scopes( $scopes ),
-				'resource_uri'          => $resource_uri ? $resource_uri : rest_url( PRAISONAI_MCP_REST_NAMESPACE . '/mcp' ),
+				'resource_uri'          => '' !== esc_url_raw( (string) $resource_uri ) ? esc_url_raw( (string) $resource_uri ) : esc_url_raw( rest_url( PRAISONAI_MCP_REST_NAMESPACE . '/mcp' ) ),
 				'code_challenge'        => $code_challenge,
 				'code_challenge_method' => $code_challenge_method,
 				'redirect_uri'          => $redirect_uri,

@@ -247,8 +247,7 @@ class Admin {
 		}
 
 		// phpcs:disable WordPress.Security.NonceVerification.Recommended -- OAuth 2.1 GET authorization request parameters from external clients; POST consent submission verifies check_admin_referer().
-		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Strictly validated by OAuth_Server::sanitize_redirect_uri().
-		$raw_redirect_uri = (string) wp_unslash( $_GET['redirect_uri'] ?? '' );
+		$raw_redirect_uri = sanitize_text_field( wp_unslash( (string) ( $_GET['redirect_uri'] ?? '' ) ) );
 		$params           = array(
 			'client_id'             => sanitize_text_field( wp_unslash( $_GET['client_id'] ?? '' ) ),
 			'redirect_uri'          => OAuth_Server::sanitize_redirect_uri( $raw_redirect_uri ),
@@ -458,11 +457,9 @@ class Admin {
 
 		$valid_roles = array_keys( wp_roles()->roles );
 		if ( isset( $_POST['role_modes'] ) && is_array( $_POST['role_modes'] ) ) {
-			// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Keys and values are strictly sanitized below against wp_roles()->roles.
-			$raw_modes = wp_unslash( $_POST['role_modes'] );
-			foreach ( $raw_modes as $raw_role => $raw_mode ) {
+			$raw_modes = array_map( 'sanitize_key', wp_unslash( $_POST['role_modes'] ) );
+			foreach ( $raw_modes as $raw_role => $mode ) {
 				$role = sanitize_key( (string) $raw_role );
-				$mode = sanitize_key( (string) $raw_mode );
 				if ( ! in_array( $role, $valid_roles, true ) ) {
 					continue;
 				}
